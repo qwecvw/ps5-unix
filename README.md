@@ -50,7 +50,7 @@
 | CVE-2024-23222 | ❌ | DFG JIT TOCTOU — JIT отключён |
 | CVE-2024-1580 | ❌ | dav1d AV1 decoder, не WebKit |
 | **CVE-2026-43720** | **✅ РАБОТАЕТ** | Canvas getContext() re-entrant UAF |
-| **CVE-2023-42852** | **🔍 Тестируем** | YARR regex OOB read (bug 260173, fix 81ec83a). JIT не нужен! |
+| CVE-2023-42852 | ❌ | YARR regex OOB — /v flag работает, regex не крашит (пропатчен) |
 | CVE-2023-42916 | 🔍 Нет PoC | WebKit OOB read (bug 265041, fix в 17.1.2) |
 | CVE-2023-41976 | 🔍 Нет PoC | UAF, ACE (Safari 17.1) |
 | CVE-2023-40447 | 🔍 Нет PoC | Memory handling ACE (Safari 17.1) |
@@ -76,16 +76,25 @@
 
 Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Нужен отдельный info leak.
 
-**Активные направления (Stage 10):**
-1. **CVE-2023-42852 — YARR regex OOB read.** PoC: `/[\q{|34||78}]*/v`. Баг в `compareUTF32Strings()` — при пустых строках обращается к `a[0xFFFFFFFFFFFFFFFF]`. Плюс broken sort comparator = UB в std::sort. JIT не нужен! Тестируем на PS5 (stage10-yarr.html).
-2. **Canvas UAF cross-type spray.** Пробуем заполнить freed Canvas2DContext memory ArrayBuffer backing stores для чтения raw bytes (stage10-xspray.html).
-
-**Ещё не протестированные CVE (нет публичных PoC):**
+**Не протестированные CVE (нет публичных PoC):**
 - CVE-2023-42916 (OOB read), CVE-2023-41976 (UAF), CVE-2023-40447 (mem), CVE-2024-23213 (mem)
 - Все баги security-restricted на WebKit Bugzilla
 
-**Мёртвые направления (Stage 8-9):**
-- FontFaceSet UAF — объекты не фрилятся на 14.23 (FinalizationRegistry подтвердил)
+**Не пробовали:**
+- SVG + SMIL animation UAF (сложная DOM-поверхность)
+- WebAudio (если доступен)
+- Image decoders (HEIC/WebP/AVIF)
+- CSS animation + DOM mutation race
+- Fuzzing (генерация новых багов)
+
+**Мёртвые направления (Stage 8-10) — всё протестировано на PS5 14.23:**
+- Canvas UAF same-type alias — getters возвращают JS объекты, не raw pointers
+- RAB valueOf resize races — bounds re-checked после valueOf (set/fill/copyWithin/DataView)
+- RAB grow/shrink stale data — PS5 зануляет на каждый resize, rapid cycle race тоже нет
+- ArrayBuffer.slice size confusion — oversized result, но extra bytes = zero (не stale heap)
+- CVE-2023-42852 YARR regex OOB — /v flag работает, но regex не крашит (пропатчен)
+- Cross-type spray — alias canvas alive = память не фрилится
+- FontFaceSet UAF — объекты не фрилятся на 14.23
 - APNG overread — декодер блокирует malformed frames на 14.20+
 - RAB OOB — JSC канонизирует NaN, Uint32 возвращает 0
 - RAB + Canvas UAF overlap — разные аллокаторы, краш
