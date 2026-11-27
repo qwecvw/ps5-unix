@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S11INTL</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:14px;margin-top:10px"></div>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){document.getElementById("s").textContent=s;}
+
+function go(){
+document.getElementById("b").style.display="none";
+S("running...");
+L("=== S11INTL: ICU/Intl attack surface probe ===");
+
+// === IA: Intl.Segmenter with malformed Unicode ===
+L("--- IA: Intl.Segmenter malformed Unicode ---");
+try{
+  if(typeof Intl==='undefined'||typeof Intl.Segmenter!=='function'){
+    L("IA: Intl.Segmenter not available");
+  }else{
+    // Unpaired surrogates
+    var bad1="\uD800\uD800\uD800";
+    var seg1=new Intl.Segmenter("en",{granularity:"grapheme"});
+    var segs1=Array.from(seg1.segment(bad1));
+    L("IA: unpaired surrogates: "+segs1.length+" segments");
+    for(var i=0;i<Math.min(segs1.length,5);i++){
+      L("IA: seg["+i+"]: idx="+segs1[i].index+" len="+segs1[i].segment.length);
+    }
+
+    // Lone trail surrogate
+    var bad2="\uDC00\uDC00test\uD800";
+    var segs2=Array.from(seg1.segment(bad2));
+    L("IA: lone trail surrogates: "+segs2.length+" segments");
+
+    // Very long string to stress ICU break iterator
+    var longStr="";
+    for(var i=0;i<5000;i++) longStr+=String.fromCharCode(0xD800+(i%0x400));
+    var segs3=Array.from(seg1.segment(longStr));
+    L("IA: 5000 surrogates: "+segs3.length+" segments (no crash)");
+
+    // Word granularity with mixed scripts
+    var seg2=new Intl.Segmenter("en",{granularity:"word"});
+    var mixed="กขฃ 一二三 ابت test 😀😁";
+    var segs4=Array.from(seg2.segment(mixed));
+    L("IA: mixed scripts word: "+segs4.length+" segments");
+
+    // Sentence granularity with zero-width chars
+    var seg3=new Intl.Segmenter("en",{granularity:"sentence"});
+    var zw="​‌‍﻿.​‌‍﻿.​";
+    var segs5=Array.from(seg3.segment(zw));
+    L("IA: zero-width sentence: "+segs5.length+" segments");
+
+    // Stress: huge grapheme cluster (combining marks)
+    var cluster="A";
+    for(var i=0;i<1000;i++) cluster+="̀"; // combining grave accent
+    var segs6=Array.from(seg1.segment(cluster));
+    L("IA: 1000 combining marks: "+segs6.length+" segments");
+
+    // Regional indicator pairs (flag sequences) edge cases
+    var flags="";
+    for(var i=0;i<100;i++) flags+="🇦"; // regional indicator A
+    var segs7=Array.from(seg1.segment(flags));
+    L("IA: 100 regional indicators: "+segs7.length+" segments");
+
+    L("IA: all Segmenter tests passed (no crash)");
+  }
+}catch(e){L("IA: CRASH/ERR: "+e.message);}
+
+// === IB: Intl.ListFormat edge cases (CVE-2022-32787 pattern) ===
+L("--- IB: Intl.ListFormat OOB pattern ---");
+try{
+  if(typeof Intl==='undefined'||typeof Intl.ListFormat!=='function'){
+    L("IB: Intl.ListFormat not available");
+  }else{
+    // Basic format
+    var lf=new Intl.ListFormat("en",{style:"long",type:"conjunction"});
+    L("IB: ListFormat created");
+
+    // Empty list
+    var r0=lf.format([]);
+    L("IB: empty: '"+r0+"'");
+
+    // Single empty string
+    var r1=lf.format([""]);
+    L("IB: single empty: '"+r1+"'");
+
+    // Many empty strings (CVE-2022-32787 was FormattedStringBuilder::insert overflow)
+    var empties=[];
+    for(var i=0;i<1000;i++) empties.push("");
+    var r2=lf.format(empties);
+    L("IB: 1000 empties len="+r2.length);
+
+    // Huge strings
+    var bigs=[];
+    var bigStr="";
+    for(var i=0;i<10000;i++) bigStr+="X";
+    for(var i=0;i<50;i++) bigs.push(bigStr);
+    var r3=lf.format(bigs);
+    L("IB: 50x10000 chars: result len="+r3.length);
+
+    // formatToParts with large input
+    var parts=lf.formatToParts(bigs);
+    L("IB: formatToParts: "+parts.length+" parts");
+
+    // Unicode in list items
+    var uni=[];
+    for(var i=0;i<100;i++) uni.push(String.fromCharCode(0xD800+(i%0x400))+String.fromCharCode(0xDC00+(i%0x400)));
+    var r4=lf.format(uni);
+    L("IB: 100 surrogate pairs: result len="+r4.length);
+
+    // Different locales
+    var locales=["ar","zh","ja","ko","th","he","hi","bn","ta","my"];
+    for(var i=0;i<locales.length;i++){
+      try{
+        var lf2=new Intl.ListFormat(locales[i],{style:"long",type:"conjunction"});
+        var r=lf2.format(["abc","def","ghi"]);
+        L("IB: locale "+locales[i]+": len="+r.length);
+      }catch(e2){L("IB: locale "+locales[i]+" err: "+e2.message);}
+    }
+
+    // Disjunction and unit types
+    var lf3=new Intl.ListFormat("en",{style:"narrow",type:"unit"});
+    var r5=lf3.format(empties.slice(0,500));
+    L("IB: narrow unit 500 empties: len="+r5.length);
+
+    L("IB: all ListFormat tests passed (no crash)");
+  }
+}catch(e){L("IB: CRASH/ERR: "+e.message);}
+
+// === IC: Intl.NumberFormat edge cases ===
+L("--- IC: Intl.NumberFormat edge cases ---");
+try{
+  // Extreme values
+  var nf=new Intl.NumberFormat("en",{style:"currency",currency:"USD"});
+  L("IC: MAX_SAFE_INT: "+nf.format(Number.MAX_SAFE_INTEGER));
+  L("IC: -MAX_SAFE_INT: "+nf.format(-Number.MAX_SAFE_INTEGER));
+  L("IC: Infinity: "+nf.format(Infinity));
+  L("IC: NaN: "+nf.format(NaN));
+  L("IC: -0: "+nf.format(-0));
+
+  // formatToParts
+  var parts=nf.formatToParts(Number.MAX_SAFE_INTEGER);
+  L("IC: formatToParts: "+parts.length+" parts");
+
+  // formatRange if available
+  if(nf.formatRange){
+    var rr=nf.formatRange(0, Number.MAX_SAFE_INTEGER);
+    L("IC: formatRange: len="+rr.length);
+  }else{
+    L("IC: formatRange not available");
+  }
+
+  // formatRangeToParts if available
+  if(nf.formatRangeToParts){
+    var rrp=nf.formatRangeToParts(0, 1000000);
+    L("IC: formatRangeToParts: "+rrp.length+" parts");
+  }else{
+    L("IC: formatRangeToParts not available");
+  }
+
+  // Unusual locale + notation combos
+  var nf2=new Intl.NumberFormat("ar-SA-u-nu-arab",{notation:"scientific",maximumFractionDigits:20});
+  L("IC: ar-SA scientific: "+nf2.format(123456789.123456789));
+
+  var nf3=new Intl.NumberFormat("zh-Hans-CN-u-nu-hanidec");
+  L("IC: hanidec: "+nf3.format(99999));
+
+  L("IC: all NumberFormat tests passed (no crash)");
+}catch(e){L("IC: CRASH/ERR: "+e.message);}
+
+// === ID: Intl.DateTimeFormat edge cases ===
+L("--- ID: Intl.DateTimeFormat edge cases ---");
+try{
+  var dtf=new Intl.DateTimeFormat("en",{
+    dateStyle:"full",timeStyle:"full",
+    timeZone:"America/New_York"
+  });
+
+  // Extreme dates
+  L("ID: epoch: "+dtf.format(new Date(0)));
+  L("ID: year 275760: "+dtf.format(new Date(8640000000000000)));
+  L("ID: year -271821: "+dtf.format(new Date(-8640000000000000)));
+
+  // formatToParts
+  var parts2=dtf.formatToParts(new Date());
+  L("ID: formatToParts: "+parts2.length+" parts");
+
+  // formatRange if available
+  if(dtf.formatRange){
+    var dr=dtf.formatRange(new Date(0), new Date());
+    L("ID: formatRange: len="+dr.length);
+  }else{
+    L("ID: formatRange not available");
+  }
+
+  // Many timezone transitions
+  var tzs=["Pacific/Kiritimati","Pacific/Tongatapu","Asia/Kathmandu","Asia/Kolkata",
+           "Australia/Lord_Howe","Pacific/Chatham","Pacific/Marquesas","Asia/Tehran"];
+  for(var i=0;i<tzs.length;i++){
+    try{
+      var dtf2=new Intl.DateTimeFormat("en",{timeZone:tzs[i],dateStyle:"short",timeStyle:"long"});
+      L("ID: tz "+tzs[i]+": "+dtf2.format(new Date()));
+    }catch(e2){L("ID: tz "+tzs[i]+" err: "+e2.message);}
+  }
+
+  L("ID: all DateTimeFormat tests passed (no crash)");
+}catch(e){L("ID: CRASH/ERR: "+e.message);}
+
+// === IE: Intl.Collator + String.localeCompare stress ===
+L("--- IE: Intl.Collator stress ---");
+try{
+  var col=new Intl.Collator("en",{sensitivity:"base",numeric:true});
+
+  // Sort with malformed strings
+  var arr=[];
+  for(var i=0;i<200;i++){
+    var s="";
+    for(var j=0;j<50;j++) s+=String.fromCharCode(Math.floor(Math.random()*0xFFFF));
+    arr.push(s);
+  }
+  arr.sort(col.compare);
+  L("IE: sorted 200 random Unicode strings (no crash)");
+
+  // Compare strings with many combining marks
+  var s1="e";
+  var s2="e";
+  for(var i=0;i<500;i++){s1+="́";s2+="̀";}
+  var cmp=col.compare(s1,s2);
+  L("IE: 500 combining marks compare="+cmp);
+
+  // Locale-sensitive with unusual locale
+  var col2=new Intl.Collator("si",{sensitivity:"variant"});
+  L("IE: Sinhala collator created");
+  var cmp2=col2.compare("ශිංහල","සිංහල");
+  L("IE: Sinhala compare="+cmp2);
+
+  L("IE: all Collator tests passed (no crash)");
+}catch(e){L("IE: CRASH/ERR: "+e.message);}
+
+// === IF: Intl.PluralRules + Intl.RelativeTimeFormat ===
+L("--- IF: PluralRules + RelativeTimeFormat ---");
+try{
+  if(typeof Intl.PluralRules==='function'){
+    var pr=new Intl.PluralRules("ar",{type:"ordinal"});
+    for(var i=0;i<20;i++) L("IF: ar ordinal "+i+"="+pr.select(i));
+
+    // selectRange if available
+    if(pr.selectRange){
+      L("IF: selectRange(0,100)="+pr.selectRange(0,100));
+    }else{
+      L("IF: selectRange not available");
+    }
+  }else{
+    L("IF: PluralRules not available");
+  }
+
+  if(typeof Intl.RelativeTimeFormat==='function'){
+    var rtf=new Intl.RelativeTimeFormat("en",{numeric:"auto"});
+    L("IF: RelativeTimeFormat: "+rtf.format(-1,"day"));
+    L("IF: extreme: "+rtf.format(Number.MAX_SAFE_INTEGER,"second"));
+
+    var parts3=rtf.formatToParts(-3,"hour");
+    L("IF: formatToParts: "+parts3.length+" parts");
+  }else{
+    L("IF: RelativeTimeFormat not available");
+  }
+
+  L("IF: all tests passed (no crash)");
+}catch(e){L("IF: CRASH/ERR: "+e.message);}
+
+// === IG: String.prototype.normalize stress ===
+L("--- IG: String.normalize stress (ICU) ---");
+try{
+  // Large string with many decomposable chars
+  var decomp="";
+  for(var i=0;i<2000;i++) decomp+="Àéüň"; // accented chars
+  var nfc=decomp.normalize("NFC");
+  var nfd=decomp.normalize("NFD");
+  var nfkc=decomp.normalize("NFKC");
+  var nfkd=decomp.normalize("NFKD");
+  L("IG: NFC len="+nfc.length+" NFD len="+nfd.length+" NFKC len="+nfkc.length+" NFKD len="+nfkd.length);
+
+  // Normalize string with 1000 combining marks on one base
+  var bomb="A";
+  for(var i=0;i<1000;i++) bomb+="̀";
+  var bombNFC=bomb.normalize("NFC");
+  L("IG: 1000 combining normalize NFC len="+bombNFC.length);
+
+  // Hangul jamo composition stress
+  var jamo="";
+  for(var i=0;i<1000;i++) jamo+="각"; // ga + a + g
+  var jamoNFC=jamo.normalize("NFC");
+  L("IG: 1000 Hangul jamo NFC len="+jamoNFC.length);
+
+  L("IG: all normalize tests passed (no crash)");
+}catch(e){L("IG: CRASH/ERR: "+e.message);}
+
+S("done");
+L("=== S11INTL DONE ===");
+try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s11intl"}');}catch(e){}
+}
+</script>
+</body>
+</html>

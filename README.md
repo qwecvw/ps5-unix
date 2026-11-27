@@ -80,12 +80,18 @@ Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Ну�
 - CVE-2023-42916 (OOB read), CVE-2023-41976 (UAF), CVE-2023-40447 (mem), CVE-2024-23213 (mem)
 - Все баги security-restricted на WebKit Bugzilla
 
-**Не пробовали:**
-- SVG + SMIL animation UAF (сложная DOM-поверхность)
-- WebAudio (если доступен)
-- Image decoders (HEIC/WebP/AVIF)
-- CSS animation + DOM mutation race
-- Fuzzing (генерация новых багов)
+**Stage 11 — активные направления:**
+- Intl/ICU attack surface (Intl.Segmenter, ListFormat, NumberFormat — ICU OOB history)
+- MediaSource + createImageBitmap (crop OOB, chained bitmap UAF, OffscreenCanvas transfer)
+- Opus 5.5 query (docs/opus-query-stage11-v2.md) — ждёт ответа
+
+**Уже проверено (Stage 11, нет крашей):**
+- SVG/SMIL DOM lifecycle — все манипуляции стабильны
+- CSSFontFace iterateClients UAF (CVE-2026-43715) — объекты НЕ фрилятся на 14.23
+- WebAudio/AudioContext — ОТКЛЮЧЁН
+
+**Дополнительные доступные API (обнаружены Stage 11):**
+- MediaSource, createImageBitmap, Path2D, Intl.Segmenter, Intl.ListFormat, adoptedStyleSheets
 
 **Мёртвые направления (Stage 8-10) — всё протестировано на PS5 14.23:**
 - Canvas UAF same-type alias — getters возвращают JS объекты, не raw pointers

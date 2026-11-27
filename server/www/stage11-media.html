@@ -1,0 +1,414 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S11MEDIA</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:14px;margin-top:10px"></div>
+<canvas id="cv" width="256" height="256" style="display:none"></canvas>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){document.getElementById("s").textContent=s;}
+var BB=new ArrayBuffer(8),FF=new Float64Array(BB),UU=new Uint8Array(BB);
+function hex64(f){FF[0]=f;var h="";for(var i=7;i>=0;i--)h+=("0"+UU[i].toString(16)).slice(-2);return "0x"+h;}
+function hexbuf(u8,off,len){var h="";for(var i=off+len-1;i>=off;i--)h+=("0"+u8[i].toString(16)).slice(-2);return "0x"+h;}
+
+// Build minimal valid images for testing
+function makeBMP(w,h){
+  // Minimal 24-bit BMP
+  var rowSize=Math.ceil(w*3/4)*4;
+  var imgSize=rowSize*h;
+  var fileSize=54+imgSize;
+  var buf=new ArrayBuffer(fileSize);
+  var v=new DataView(buf);
+  var u=new Uint8Array(buf);
+  // BM header
+  u[0]=0x42;u[1]=0x4D;
+  v.setUint32(2,fileSize,true);
+  v.setUint32(10,54,true);
+  // DIB header
+  v.setUint32(14,40,true);
+  v.setInt32(18,w,true);
+  v.setInt32(22,h,true);
+  v.setUint16(26,1,true);
+  v.setUint16(28,24,true);
+  v.setUint32(34,imgSize,true);
+  // Fill pixels
+  for(var y=0;y<h;y++)for(var x=0;x<w;x++){
+    var off=54+y*rowSize+x*3;
+    u[off]=(x*7)&0xFF;u[off+1]=(y*13)&0xFF;u[off+2]=((x+y)*3)&0xFF;
+  }
+  return new Blob([buf],{type:"image/bmp"});
+}
+
+function makeMinPNG(){
+  // 1x1 red pixel PNG (minimal valid)
+  var data=[
+    0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A, // PNG signature
+    0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52, // IHDR chunk
+    0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01, // 1x1
+    0x08,0x02,0x00,0x00,0x00,0x90,0x77,0x53, // 8-bit RGB
+    0xDE,
+    0x00,0x00,0x00,0x0C,0x49,0x44,0x41,0x54, // IDAT
+    0x08,0xD7,0x63,0xF8,0xCF,0xC0,0x00,0x00,
+    0x00,0x02,0x00,0x01,0xE2,0x21,0xBC,0x33,
+    0x00,0x00,0x00,0x00,0x49,0x45,0x4E,0x44, // IEND
+    0xAE,0x42,0x60,0x82
+  ];
+  return new Blob([new Uint8Array(data)],{type:"image/png"});
+}
+
+var pending=0;
+function done(){
+  pending--;
+  if(pending<=0){
+    S("done");
+    L("=== S11MEDIA DONE ===");
+    try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s11media"}');}catch(e){}
+  }
+}
+
+function go(){
+document.getElementById("b").style.display="none";
+S("running...");
+L("=== S11MEDIA: MediaSource + createImageBitmap probe ===");
+pending=1; // base pending for sync tests
+
+// === MA: createImageBitmap with various sources ===
+L("--- MA: createImageBitmap sources ---");
+try{
+  if(typeof createImageBitmap!=='function'){
+    L("MA: createImageBitmap not available");
+  }else{
+    // From BMP blob
+    pending++;
+    var bmp=makeBMP(64,64);
+    createImageBitmap(bmp).then(function(ib){
+      L("MA: BMP 64x64: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: BMP err: "+e.message);done();});
+
+    // From minimal PNG
+    pending++;
+    var png=makeMinPNG();
+    createImageBitmap(png).then(function(ib){
+      L("MA: PNG 1x1: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: PNG err: "+e.message);done();});
+
+    // From canvas
+    pending++;
+    var cv=document.getElementById("cv");
+    var ctx=cv.getContext("2d");
+    ctx.fillStyle="red";
+    ctx.fillRect(0,0,256,256);
+    createImageBitmap(cv).then(function(ib){
+      L("MA: canvas: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: canvas err: "+e.message);done();});
+
+    // From ImageData
+    pending++;
+    var id=ctx.getImageData(0,0,128,128);
+    createImageBitmap(id).then(function(ib){
+      L("MA: ImageData: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: ImageData err: "+e.message);done();});
+
+    // With crop rect (potential OOB)
+    pending++;
+    createImageBitmap(bmp,0,0,64,64).then(function(ib){
+      L("MA: crop normal: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: crop err: "+e.message);done();});
+
+    // Negative crop (OOB attempt)
+    pending++;
+    createImageBitmap(bmp,-10,-10,84,84).then(function(ib){
+      L("MA: crop negative: "+ib.width+"x"+ib.height);
+      // Draw to canvas and check for leaked pixels
+      var cv2=document.createElement("canvas");
+      cv2.width=ib.width;cv2.height=ib.height;
+      var ctx2=cv2.getContext("2d");
+      ctx2.drawImage(ib,0,0);
+      var pd=ctx2.getImageData(0,0,10,10);
+      var nonzero=0;
+      for(var i=0;i<pd.data.length;i++) if(pd.data[i]!==0) nonzero++;
+      L("MA: crop negative top-left nonzero pixels: "+nonzero);
+      if(nonzero>0) L("MA: *** OOB DATA IN NEGATIVE CROP ***");
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: crop negative err: "+e.message);done();});
+
+    // Oversized crop
+    pending++;
+    createImageBitmap(bmp,0,0,10000,10000).then(function(ib){
+      L("MA: crop oversized: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: crop oversized err: "+e.message);done();});
+
+    // Zero-size crop
+    pending++;
+    createImageBitmap(bmp,0,0,0,0).then(function(ib){
+      L("MA: crop zero: "+ib.width+"x"+ib.height);
+      ib.close();
+      done();
+    }).catch(function(e){L("MA: crop zero err: "+e.message);done();});
+  }
+}catch(e){L("MA: "+e.message);}
+
+// === MB: createImageBitmap from ImageBitmap (chain) ===
+L("--- MB: createImageBitmap chaining ---");
+try{
+  if(typeof createImageBitmap==='function'){
+    pending++;
+    var bmp2=makeBMP(32,32);
+    createImageBitmap(bmp2).then(function(ib1){
+      L("MB: first bitmap: "+ib1.width+"x"+ib1.height);
+      // Create from ImageBitmap itself
+      return createImageBitmap(ib1).then(function(ib2){
+        L("MB: chained bitmap: "+ib2.width+"x"+ib2.height);
+        // Close first, try to use second (UAF pattern)
+        ib1.close();
+        L("MB: closed first bitmap");
+        // Draw second to canvas
+        var cv3=document.createElement("canvas");
+        cv3.width=32;cv3.height=32;
+        var ctx3=cv3.getContext("2d");
+        try{
+          ctx3.drawImage(ib2,0,0);
+          var pd=ctx3.getImageData(0,0,32,32);
+          var nonzero=0;
+          for(var i=0;i<pd.data.length;i+=4){
+            if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0) nonzero++;
+          }
+          L("MB: chained draw ok, nonzero pixels="+nonzero);
+        }catch(e3){L("MB: draw after close err: "+e3.message);}
+        ib2.close();
+        done();
+      });
+    }).catch(function(e){L("MB: chain err: "+e.message);done();});
+  }
+}catch(e){L("MB: "+e.message);}
+
+// === MC: createImageBitmap + transferToImageBitmap ===
+L("--- MC: OffscreenCanvas + transferToImageBitmap ---");
+try{
+  if(typeof OffscreenCanvas==='function'){
+    var oc=new OffscreenCanvas(128,128);
+    var octx=oc.getContext("2d");
+    octx.fillStyle="blue";
+    octx.fillRect(0,0,128,128);
+    L("MC: OffscreenCanvas created");
+
+    var tb=oc.transferToImageBitmap();
+    L("MC: transferToImageBitmap: "+tb.width+"x"+tb.height);
+
+    // Draw transferred bitmap
+    var cv4=document.getElementById("cv");
+    var ctx4=cv4.getContext("2d");
+    ctx4.drawImage(tb,0,0);
+    L("MC: draw transferred ok");
+
+    // Transfer again (should give blank)
+    var tb2=oc.transferToImageBitmap();
+    L("MC: second transfer: "+tb2.width+"x"+tb2.height);
+
+    // Check if second transfer has stale data
+    var cv5=document.createElement("canvas");
+    cv5.width=128;cv5.height=128;
+    var ctx5=cv5.getContext("2d");
+    ctx5.drawImage(tb2,0,0);
+    var pd2=ctx5.getImageData(0,0,128,128);
+    var nonzero2=0;
+    for(var i=0;i<pd2.data.length;i+=4){
+      if(pd2.data[i]!==0||pd2.data[i+1]!==0||pd2.data[i+2]!==0) nonzero2++;
+    }
+    L("MC: second transfer nonzero pixels="+nonzero2);
+    if(nonzero2>0) L("MC: *** STALE DATA IN SECOND TRANSFER ***");
+
+    tb.close();
+    tb2.close();
+  }else{
+    L("MC: OffscreenCanvas not available");
+  }
+}catch(e){L("MC: "+e.message);}
+
+// === MD: MediaSource API probe ===
+L("--- MD: MediaSource availability ---");
+try{
+  if(typeof MediaSource!=='function'){
+    L("MD: MediaSource not available");
+  }else{
+    L("MD: MediaSource constructor: "+typeof MediaSource);
+    L("MD: isTypeSupported: "+typeof MediaSource.isTypeSupported);
+
+    // Check supported codecs
+    var codecs=[
+      'video/mp4; codecs="avc1.42E01E"',
+      'video/mp4; codecs="avc1.4D401E"',
+      'video/mp4; codecs="avc1.64001E"',
+      'video/mp4; codecs="hev1.1.6.L93.B0"',
+      'video/mp4; codecs="hvc1.1.6.L93.B0"',
+      'video/mp4; codecs="av01.0.01M.08"',
+      'video/webm; codecs="vp8"',
+      'video/webm; codecs="vp9"',
+      'audio/mp4; codecs="mp4a.40.2"',
+      'audio/mp4; codecs="ac-3"',
+      'audio/mp4; codecs="ec-3"',
+      'audio/mp4; codecs="flac"',
+      'audio/webm; codecs="opus"',
+      'audio/webm; codecs="vorbis"'
+    ];
+    for(var i=0;i<codecs.length;i++){
+      var sup=MediaSource.isTypeSupported(codecs[i]);
+      L("MD: "+codecs[i]+" = "+sup);
+    }
+
+    // Create MediaSource
+    var ms=new MediaSource();
+    L("MD: MediaSource created, readyState="+ms.readyState);
+
+    // Create video element and attach
+    var video=document.createElement("video");
+    var url=URL.createObjectURL(ms);
+    L("MD: objectURL created");
+
+    pending++;
+    ms.addEventListener("sourceopen",function(){
+      L("MD: sourceopen fired! readyState="+ms.readyState);
+
+      // Try to add source buffer
+      try{
+        // Find first supported codec
+        var codec=null;
+        for(var i=0;i<codecs.length;i++){
+          if(MediaSource.isTypeSupported(codecs[i])){codec=codecs[i];break;}
+        }
+        if(codec){
+          var sb=ms.addSourceBuffer(codec);
+          L("MD: SourceBuffer added for "+codec);
+          L("MD: sb.mode="+sb.mode);
+          L("MD: sb.updating="+sb.updating);
+
+          // Try appendBuffer with malformed data
+          try{
+            var bad=new ArrayBuffer(1024);
+            var bv=new Uint8Array(bad);
+            for(var i=0;i<1024;i++) bv[i]=i&0xFF;
+            sb.appendBuffer(bad);
+            L("MD: appendBuffer with junk data accepted");
+
+            sb.addEventListener("error",function(){
+              L("MD: sb error (expected for junk data)");
+              try{ms.endOfStream();}catch(e3){}
+              done();
+            });
+            sb.addEventListener("updateend",function(){
+              L("MD: sb updateend");
+              done();
+            });
+          }catch(e2){
+            L("MD: appendBuffer err: "+e2.message);
+            done();
+          }
+        }else{
+          L("MD: no supported codec found");
+          done();
+        }
+      }catch(e2){
+        L("MD: addSourceBuffer err: "+e2.message);
+        done();
+      }
+    });
+
+    ms.addEventListener("sourceclose",function(){
+      L("MD: sourceclose");
+    });
+
+    video.src=url;
+    L("MD: video.src set");
+  }
+}catch(e){L("MD: "+e.message);}
+
+// === ME: Image decoder via img element + canvas readback ===
+L("--- ME: Image decoder readback ---");
+try{
+  // Create BMP with known pixel pattern and read back via canvas
+  pending++;
+  var testBmp=makeBMP(4,4);
+  var img=new Image();
+  img.onload=function(){
+    L("ME: BMP loaded: "+img.width+"x"+img.height);
+    var cv6=document.createElement("canvas");
+    cv6.width=img.width;cv6.height=img.height;
+    var ctx6=cv6.getContext("2d");
+    ctx6.drawImage(img,0,0);
+    var pd=ctx6.getImageData(0,0,img.width,img.height);
+    L("ME: readback "+pd.data.length+" bytes");
+    // Check first few pixels
+    for(var y=0;y<Math.min(2,img.height);y++){
+      var row="";
+      for(var x=0;x<Math.min(4,img.width);x++){
+        var off=(y*img.width+x)*4;
+        row+="["+pd.data[off]+","+pd.data[off+1]+","+pd.data[off+2]+","+pd.data[off+3]+"] ";
+      }
+      L("ME: row"+y+": "+row);
+    }
+    done();
+  };
+  img.onerror=function(){L("ME: BMP load err");done();};
+  img.src=URL.createObjectURL(testBmp);
+}catch(e){L("ME: "+e.message);}
+
+// === MF: Blob/File API edge cases ===
+L("--- MF: Blob slicing edge cases ---");
+try{
+  // Large blob slice with negative indices
+  var bigBuf=new ArrayBuffer(65536);
+  var bigU8=new Uint8Array(bigBuf);
+  for(var i=0;i<65536;i++) bigU8[i]=i&0xFF;
+  var bigBlob=new Blob([bigBuf]);
+  L("MF: blob size="+bigBlob.size);
+
+  // Slice with negative
+  var s1=bigBlob.slice(-100);
+  L("MF: slice(-100) size="+s1.size);
+
+  // Slice beyond bounds
+  var s2=bigBlob.slice(0,999999);
+  L("MF: slice(0,999999) size="+s2.size);
+
+  // Nested slicing
+  var s3=bigBlob;
+  for(var i=0;i<20;i++){
+    s3=s3.slice(1);
+  }
+  L("MF: 20x nested slice size="+s3.size);
+
+  // Read sliced blob
+  pending++;
+  var reader=new FileReader();
+  reader.onload=function(){
+    var ab=reader.result;
+    var u8=new Uint8Array(ab);
+    L("MF: nested slice read ok, first byte="+u8[0]+" (expected 20)");
+    done();
+  };
+  reader.onerror=function(){L("MF: read err");done();};
+  reader.readAsArrayBuffer(s3);
+
+  L("MF: all Blob tests passed (no crash)");
+}catch(e){L("MF: "+e.message);}
+
+// Final sync done
+setTimeout(function(){done();},8000);
+}
+</script>
+</body>
+</html>
