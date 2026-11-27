@@ -1,0 +1,398 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S11SVG</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:14px;margin-top:10px"></div>
+<div id="container" style="width:1px;height:1px;overflow:hidden"></div>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){document.getElementById("s").textContent=s;}
+var container=document.getElementById("container");
+
+function go(){
+document.getElementById("b").style.display="none";
+S("running...");
+L("=== S11SVG: SVG/SMIL UAF + Feature Probe ===");
+
+// === Part 1: Feature availability ===
+L("--- P1: API availability ---");
+var apis={
+  "SVGElement": typeof SVGElement,
+  "SVGSVGElement": typeof SVGSVGElement,
+  "SVGAnimateElement": typeof SVGAnimateElement,
+  "SVGSetElement": typeof SVGSetElement,
+  "SVGUseElement": typeof SVGUseElement,
+  "SVGForeignObjectElement": typeof SVGForeignObjectElement,
+  "SVGFilterElement": typeof SVGFilterElement,
+  "SVGClipPathElement": typeof SVGClipPathElement,
+  "SVGMaskElement": typeof SVGMaskElement,
+  "AudioContext": typeof AudioContext,
+  "webkitAudioContext": typeof webkitAudioContext,
+  "OfflineAudioContext": typeof OfflineAudioContext,
+  "MediaSource": typeof MediaSource,
+  "MathMLElement": typeof MathMLElement,
+  "SpeechSynthesis": typeof SpeechSynthesis,
+  "createImageBitmap": typeof createImageBitmap,
+  "Path2D": typeof Path2D,
+  "TextDecoder": typeof TextDecoder,
+  "TextEncoder": typeof TextEncoder,
+  "Intl.Segmenter": typeof Intl!=="undefined"&&typeof Intl.Segmenter,
+  "Intl.ListFormat": typeof Intl!=="undefined"&&typeof Intl.ListFormat,
+  "performance.now": typeof performance!=="undefined"&&typeof performance.now,
+  "requestAnimationFrame": typeof requestAnimationFrame,
+  "IntersectionObserver": typeof IntersectionObserver,
+  "ResizeObserver": typeof ResizeObserver,
+  "MutationObserver": typeof MutationObserver,
+  "DOMParser": typeof DOMParser,
+  "XMLSerializer": typeof XMLSerializer,
+  "Range": typeof Range,
+  "Selection": typeof Selection,
+  "TreeWalker": typeof TreeWalker,
+  "NodeIterator": typeof NodeIterator,
+  "document.createTreeWalker": typeof document.createTreeWalker,
+  "CSS.supports": typeof CSS!=="undefined"&&typeof CSS.supports,
+  "CSSStyleSheet.constructor": typeof CSSStyleSheet,
+  "adoptedStyleSheets":"adoptedStyleSheets" in document
+};
+for(var k in apis) L("P1: "+k+" = "+apis[k]);
+
+// === Part 2: SVG <use> + removal race ===
+L("--- P2: SVG use + removal ---");
+try{
+  var svg=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("width","100");
+  svg.setAttribute("height","100");
+
+  var defs=document.createElementNS("http://www.w3.org/2000/svg","defs");
+  var rect=document.createElementNS("http://www.w3.org/2000/svg","rect");
+  rect.setAttribute("id","target-rect");
+  rect.setAttribute("width","50");
+  rect.setAttribute("height","50");
+  rect.setAttribute("fill","red");
+  defs.appendChild(rect);
+  svg.appendChild(defs);
+
+  // Create multiple <use> elements referencing same target
+  var uses=[];
+  for(var i=0;i<20;i++){
+    var use=document.createElementNS("http://www.w3.org/2000/svg","use");
+    use.setAttributeNS("http://www.w3.org/1999/xlink","href","#target-rect");
+    use.setAttribute("x",i*2);
+    svg.appendChild(use);
+    uses.push(use);
+  }
+  container.appendChild(svg);
+  L("P2: created SVG with 20 <use> refs");
+
+  // Force layout
+  svg.getBBox();
+
+  // Remove referenced element while <use> still exists
+  defs.removeChild(rect);
+  L("P2: removed referenced rect");
+
+  // Force layout update — might crash if <use> has dangling ref
+  try{
+    for(var i=0;i<uses.length;i++){
+      var bbox=uses[i].getBBox();
+      if(i===0) L("P2: use[0] bbox after removal: "+bbox.width+"x"+bbox.height);
+    }
+    L("P2: all getBBox() ok (no crash)");
+  }catch(e){L("P2: getBBox err: "+e.message);}
+
+  // Re-add with different element
+  var circle=document.createElementNS("http://www.w3.org/2000/svg","circle");
+  circle.setAttribute("id","target-rect");
+  circle.setAttribute("r","25");
+  circle.setAttribute("fill","blue");
+  defs.appendChild(circle);
+  svg.appendChild(defs);
+
+  try{
+    svg.getBBox();
+    var bbox2=uses[0].getBBox();
+    L("P2: use[0] after re-add: "+bbox2.width+"x"+bbox2.height);
+  }catch(e){L("P2: re-add err: "+e.message);}
+
+  container.removeChild(svg);
+}catch(e){L("P2: "+e.message);}
+
+// === Part 3: SMIL animation + DOM mutation ===
+L("--- P3: SMIL animate + mutation ---");
+try{
+  var svg2=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg2.setAttribute("width","100");
+  svg2.setAttribute("height","100");
+
+  var rect2=document.createElementNS("http://www.w3.org/2000/svg","rect");
+  rect2.setAttribute("width","50");
+  rect2.setAttribute("height","50");
+  rect2.setAttribute("fill","green");
+
+  // Add SMIL animate
+  var anim=document.createElementNS("http://www.w3.org/2000/svg","animate");
+  anim.setAttribute("attributeName","width");
+  anim.setAttribute("from","10");
+  anim.setAttribute("to","90");
+  anim.setAttribute("dur","0.1s");
+  anim.setAttribute("repeatCount","indefinite");
+  rect2.appendChild(anim);
+  svg2.appendChild(rect2);
+  container.appendChild(svg2);
+  L("P3: created animated SVG");
+
+  // Check if SMIL works
+  var smilWorks = false;
+  try{
+    var t=svg2.getCurrentTime();
+    L("P3: getCurrentTime()="+t);
+    smilWorks = true;
+  }catch(e){L("P3: getCurrentTime err: "+e.message);}
+
+  if(smilWorks){
+    // Start a MutationObserver on the animated element
+    var mutations=0;
+    var mo=new MutationObserver(function(muts){
+      mutations+=muts.length;
+    });
+    mo.observe(rect2,{attributes:true,attributeFilter:["width"]});
+
+    // During animation, rapidly modify DOM
+    setTimeout(function(){
+      L("P3: mutations observed="+mutations);
+
+      // Remove animate during animation
+      rect2.removeChild(anim);
+      L("P3: removed animate element");
+
+      // Try to access animation state
+      try{
+        var w=rect2.getAttribute("width");
+        L("P3: width after anim removal="+w);
+      }catch(e){L("P3: width err: "+e.message);}
+
+      // Re-insert animation to different parent
+      var rect3=document.createElementNS("http://www.w3.org/2000/svg","rect");
+      rect3.setAttribute("width","30");
+      rect3.setAttribute("height","30");
+      svg2.appendChild(rect3);
+      rect3.appendChild(anim);
+      L("P3: moved anim to new parent");
+
+      setTimeout(function(){
+        try{
+          var w2=rect3.getAttribute("width");
+          L("P3: new parent width="+w2);
+        }catch(e){L("P3: new parent err: "+e.message);}
+        mo.disconnect();
+        container.removeChild(svg2);
+      },200);
+    },200);
+  }else{
+    container.removeChild(svg2);
+  }
+}catch(e){L("P3: "+e.message);}
+
+// === Part 4: SVG filter + foreignObject ===
+L("--- P4: SVG filter + foreignObject ---");
+try{
+  var svg3=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg3.setAttribute("width","200");
+  svg3.setAttribute("height","200");
+
+  // Create filter
+  var filter=document.createElementNS("http://www.w3.org/2000/svg","filter");
+  filter.setAttribute("id","blur-filter");
+  var blur=document.createElementNS("http://www.w3.org/2000/svg","feGaussianBlur");
+  blur.setAttribute("stdDeviation","5");
+  filter.appendChild(blur);
+  svg3.appendChild(filter);
+
+  // foreignObject with HTML content
+  var fo=document.createElementNS("http://www.w3.org/2000/svg","foreignObject");
+  fo.setAttribute("width","100");
+  fo.setAttribute("height","100");
+  fo.setAttribute("filter","url(#blur-filter)");
+
+  var div=document.createElement("div");
+  div.style.background="red";
+  div.style.width="50px";
+  div.style.height="50px";
+  div.textContent="test";
+  fo.appendChild(div);
+  svg3.appendChild(fo);
+  container.appendChild(svg3);
+  L("P4: SVG filter+foreignObject created");
+
+  // Force render
+  svg3.getBBox();
+
+  // Remove filter while foreignObject uses it
+  svg3.removeChild(filter);
+  L("P4: removed filter");
+
+  try{
+    // Force re-render — might crash on dangling filter ref
+    fo.setAttribute("x","10");
+    svg3.getBBox();
+    L("P4: render after filter removal ok");
+  }catch(e){L("P4: render err: "+e.message);}
+
+  container.removeChild(svg3);
+}catch(e){L("P4: "+e.message);}
+
+// === Part 5: SVG <use> shadow DOM + gradient reference cycle ===
+L("--- P5: SVG use + gradient cycle ---");
+try{
+  var svg4=document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg4.setAttribute("width","100");
+  svg4.setAttribute("height","100");
+
+  var defs4=document.createElementNS("http://www.w3.org/2000/svg","defs");
+
+  // Create gradient that references itself via <use>
+  var grad=document.createElementNS("http://www.w3.org/2000/svg","linearGradient");
+  grad.setAttribute("id","cycle-grad");
+  var stop1=document.createElementNS("http://www.w3.org/2000/svg","stop");
+  stop1.setAttribute("offset","0%");
+  stop1.setAttribute("stop-color","red");
+  var stop2=document.createElementNS("http://www.w3.org/2000/svg","stop");
+  stop2.setAttribute("offset","100%");
+  stop2.setAttribute("stop-color","blue");
+  grad.appendChild(stop1);
+  grad.appendChild(stop2);
+  defs4.appendChild(grad);
+
+  // Rect using gradient
+  var r4=document.createElementNS("http://www.w3.org/2000/svg","rect");
+  r4.setAttribute("width","50");
+  r4.setAttribute("height","50");
+  r4.setAttribute("fill","url(#cycle-grad)");
+  r4.setAttribute("id","grad-rect");
+
+  // <use> referencing the rect
+  var use4=document.createElementNS("http://www.w3.org/2000/svg","use");
+  use4.setAttributeNS("http://www.w3.org/1999/xlink","href","#grad-rect");
+
+  svg4.appendChild(defs4);
+  svg4.appendChild(r4);
+  svg4.appendChild(use4);
+  container.appendChild(svg4);
+  L("P5: gradient cycle created");
+
+  // Remove gradient, force render
+  defs4.removeChild(grad);
+  try{
+    svg4.getBBox();
+    var fill=r4.getAttribute("fill");
+    L("P5: fill after gradient removal="+fill);
+    L("P5: render ok (no crash)");
+  }catch(e){L("P5: render err: "+e.message);}
+
+  container.removeChild(svg4);
+}catch(e){L("P5: "+e.message);}
+
+// === Part 6: Rapid SVG create/destroy with animation ===
+L("--- P6: rapid SVG lifecycle ---");
+try{
+  for(var cycle=0;cycle<50;cycle++){
+    var s=document.createElementNS("http://www.w3.org/2000/svg","svg");
+    s.setAttribute("width","10");
+    s.setAttribute("height","10");
+    var r=document.createElementNS("http://www.w3.org/2000/svg","rect");
+    r.setAttribute("width","5");
+    r.setAttribute("height","5");
+    var a=document.createElementNS("http://www.w3.org/2000/svg","animate");
+    a.setAttribute("attributeName","x");
+    a.setAttribute("from","0");
+    a.setAttribute("to","5");
+    a.setAttribute("dur","0.01s");
+    a.setAttribute("fill","freeze");
+    r.appendChild(a);
+    s.appendChild(r);
+    container.appendChild(s);
+    s.getBBox();
+    // Remove while animation might be active
+    container.removeChild(s);
+  }
+  L("P6: 50 rapid SVG cycles completed (no crash)");
+}catch(e){L("P6: crash at cycle! "+e.message);}
+
+// === Part 7: WebAudio probe ===
+L("--- P7: WebAudio ---");
+try{
+  var AC = window.AudioContext || window.webkitAudioContext;
+  if(AC){
+    var ctx = new AC();
+    L("P7: AudioContext created! sampleRate="+ctx.sampleRate+" state="+ctx.state);
+    L("P7: destination channels="+ctx.destination.maxChannelCount);
+
+    // Create oscillator
+    var osc = ctx.createOscillator();
+    osc.frequency.value = 440;
+    L("P7: oscillator created");
+
+    // Create analyser
+    var analyser = ctx.createAnalyser();
+    analyser.fftSize = 256;
+    L("P7: analyser created, fftSize="+analyser.fftSize);
+
+    // Try ScriptProcessorNode (deprecated but might leak)
+    try{
+      var sp = ctx.createScriptProcessor(1024, 1, 1);
+      L("P7: ScriptProcessor created");
+      sp.disconnect();
+    }catch(e2){L("P7: ScriptProcessor err: "+e2.message);}
+
+    // Try AudioWorklet
+    if(ctx.audioWorklet){
+      L("P7: AudioWorklet available!");
+    }else{
+      L("P7: no AudioWorklet");
+    }
+
+    ctx.close();
+    L("P7: AudioContext closed");
+  }else{
+    L("P7: no AudioContext");
+  }
+}catch(e){L("P7: "+e.message);}
+
+// === Part 8: Image decoder probe ===
+L("--- P8: Image format support ---");
+try{
+  var formats=["image/webp","image/avif","image/heic","image/heif","image/jxl","image/svg+xml"];
+  for(var i=0;i<formats.length;i++){
+    var img=document.createElement("img");
+    // Check via canvas drawImage
+    L("P8: testing "+formats[i]+"...");
+  }
+
+  // createImageBitmap test
+  if(typeof createImageBitmap!=='undefined'){
+    L("P8: createImageBitmap available");
+    // Try with blob
+    try{
+      var blob=new Blob([new Uint8Array([0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A])],{type:"image/png"});
+      createImageBitmap(blob).then(function(bmp){
+        L("P8: createImageBitmap resolved: "+bmp.width+"x"+bmp.height);
+      }).catch(function(e){
+        L("P8: createImageBitmap err (expected for truncated): "+e.message);
+      });
+    }catch(e2){L("P8: createImageBitmap sync err: "+e2.message);}
+  }else{
+    L("P8: no createImageBitmap");
+  }
+}catch(e){L("P8: "+e.message);}
+
+// Final wait for async
+setTimeout(function(){
+  S("done");
+  L("=== S11SVG DONE ===");
+  try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s11svg"}');}catch(e){}
+},4000);
+}
+</script>
+</body>
+</html>
