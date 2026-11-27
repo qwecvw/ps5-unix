@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html>
+<body style="background:#1a1a2e;color:#0f0;font-family:monospace;padding:10px;font-size:12px">
+<h2 style="color:#fff">PS5 JIT / Feature Diagnostics</h2>
+<div id="log" style="max-height:700px;overflow-y:auto;background:#16213e;padding:8px;border-radius:5px"></div>
+<script>
+function out(msg, color) {
+    document.getElementById("log").innerHTML += "<p style='margin:2px 0;color:"+(color||"#0f0")+"'>"+msg+"</p>";
+    try {
+        fetch('/log', {
+            method: 'POST',
+            headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({msg: msg, ts: Date.now()})
+        }).catch(function(){});
+    } catch(e) {}
+}
+
+out("=== PS5 JIT / Feature Diagnostics ===", "#fff");
+out("UA: " + navigator.userAgent);
+out("Platform: " + navigator.platform);
+out("");
+
+// 1. Check resizable ArrayBuffer
+out("--- Resizable ArrayBuffer ---", "#ff0");
+try {
+    var rab = new ArrayBuffer(16, {maxByteLength: 64});
+    if (rab.resizable) {
+        out("[+] Resizable ArrayBuffer: SUPPORTED", "#0f0");
+        out("    maxByteLength: " + rab.maxByteLength);
+        try {
+            rab.resize(32);
+            out("    resize(32): OK, new byteLength: " + rab.byteLength);
+        } catch(e) {
+            out("    resize failed: " + e.message, "#f80");
+        }
+    } else {
+        out("[-] ArrayBuffer created but .resizable = false", "#f00");
+    }
+} catch(e) {
+    out("[-] Resizable ArrayBuffer: NOT SUPPORTED - " + e.message, "#f00");
+}
+
+// 2. Check growable SharedArrayBuffer
+out("");
+out("--- SharedArrayBuffer ---", "#ff0");
+try {
+    var sab = new SharedArrayBuffer(16);
+    out("[+] SharedArrayBuffer: SUPPORTED", "#0f0");
+    try {
+        var sab2 = new SharedArrayBuffer(16, {maxByteLength: 64});
+        if (sab2.growable) {
+            out("[+] Growable SharedArrayBuffer: SUPPORTED", "#0f0");
+        } else {
+            out("[-] SharedArrayBuffer created but not growable", "#f80");
+        }
+    } catch(e) {
+        out("[-] Growable SAB: " + e.message, "#f80");
+    }
+} catch(e) {
+    out("[-] SharedArrayBuffer: NOT SUPPORTED - " + e.message, "#f00");
+}
+
+// 3. JIT Detection via timing
+out("");
+out("--- JIT Detection (timing) ---", "#ff0");
+
+function hotLoop() {
+    var sum = 0;
+    for (var i = 0; i < 1000000; i++) {
+        sum += i;
+    }
+    return sum;
+}
+
+// Warmup
+hotLoop();
+hotLoop();
+hotLoop();
+
+// Time interpreted vs JIT-compiled
+var t1 = performance.now();
+for (var r = 0; r < 10; r++) hotLoop();
+var t2 = performance.now();
+var interpretedTime = t2 - t1;
+
+// After many iterations, should be JIT-compiled
+for (var w = 0; w < 50; w++) hotLoop();
+
+var t3 = performance.now();
+for (var r = 0; r < 10; r++) hotLoop();
+var t4 = performance.now();
+var jitTime = t4 - t3;
+
+out("First 10 runs: " + interpretedTime.toFixed(2) + " ms");
+out("After warmup 10 runs: " + jitTime.toFixed(2) + " ms");
+var speedup = interpretedTime / jitTime;
+out("Speedup: " + speedup.toFixed(2) + "x");
+
+if (speedup > 3) {
+    out("[+] JIT likely ACTIVE (significant speedup detected)", "#0f0");
+} else if (speedup > 1.5) {
+    out("[?] JIT possibly active (moderate speedup)", "#ff0");
+} else {
+    out("[-] JIT likely DISABLED (no speedup)", "#f00");
+}
+
+// 4. DFG-specific test: optimization of polymorphic calls
+out("");
+out("--- DFG Optimization Test ---", "#ff0");
+
+function polyTest(obj) {
+    return obj.x + obj.y;
+}
+
+var monoObj = {x: 1, y: 2};
+// Warmup with monomorphic input
+for (var i = 0; i < 100000; i++) {
+    polyTest(monoObj);
+}
+
+var t5 = performance.now();
+for (var i = 0; i < 1000000; i++) {
+    polyTest(monoObj);
+}
+var t6 = performance.now();
+var monoTime = t6 - t5;
+
+// Now poly
+var objs = [{x:1,y:2,z:3}, {x:1,y:2,w:3}, {x:1,y:2,v:3}];
+for (var i = 0; i < 100000; i++) {
+    polyTest(objs[i%3]);
+}
+var t7 = performance.now();
+for (var i = 0; i < 1000000; i++) {
+    polyTest(objs[i%3]);
+}
+var t8 = performance.now();
+var polyTime = t8 - t7;
+
+out("Monomorphic: " + monoTime.toFixed(2) + " ms");
+out("Polymorphic: " + polyTime.toFixed(2) + " ms");
+var ratio = polyTime / monoTime;
+out("Poly/Mono ratio: " + ratio.toFixed(2) + "x");
+
+if (ratio > 2) {
+    out("[+] DFG likely active (monomorphic optimization visible)", "#0f0");
+} else {
+    out("[?] DFG may not be active (no mono/poly difference)", "#ff0");
+}
+
+// 5. FTL test via OSR (on-stack replacement)
+out("");
+out("--- OSR / Tier-up Test ---", "#ff0");
+
+function osrTest() {
+    var arr = new Float64Array(100);
+    for (var i = 0; i < 100; i++) arr[i] = i * 1.1;
+    var sum = 0;
+    for (var i = 0; i < 100; i++) sum += arr[i];
+    return sum;
+}
+
+var osrTimes = [];
+for (var round = 0; round < 5; round++) {
+    var ts = performance.now();
+    for (var i = 0; i < 100000; i++) osrTest();
+    var te = performance.now();
+    osrTimes.push(te - ts);
+    out("Round " + (round+1) + ": " + (te-ts).toFixed(2) + " ms");
+}
+
+if (osrTimes[4] < osrTimes[0] * 0.5) {
+    out("[+] Progressive optimization detected (OSR/tier-up working)", "#0f0");
+} else {
+    out("[-] No progressive optimization (single tier only)", "#f80");
+}
+
+// 6. Additional feature checks
+out("");
+out("--- Additional APIs ---", "#ff0");
+
+var features = {
+    "ArrayBuffer": typeof ArrayBuffer,
+    "DataView": typeof DataView,
+    "Float64Array": typeof Float64Array,
+    "Uint8Array": typeof Uint8Array,
+    "Proxy": typeof Proxy,
+    "Reflect": typeof Reflect,
+    "WeakRef": typeof WeakRef,
+    "FinalizationRegistry": typeof FinalizationRegistry,
+    "Worker": typeof Worker,
+    "WebSocket": typeof WebSocket,
+    "fetch": typeof fetch,
+    "performance.now": typeof performance !== "undefined" ? typeof performance.now : "N/A",
+    "structuredClone": typeof structuredClone,
+    "TextEncoder": typeof TextEncoder,
+    "TextDecoder": typeof TextDecoder,
+    "Atomics": typeof Atomics,
+    "BigInt": typeof BigInt,
+    "BigInt64Array": typeof BigInt64Array,
+    "RegExp": typeof RegExp,
+    "Symbol.species": typeof Symbol.species,
+    "Promise.any": typeof Promise.any,
+    "Array.at": typeof [].at,
+    "Object.hasOwn": typeof Object.hasOwn,
+    "crypto.subtle": typeof crypto !== "undefined" && crypto.subtle ? "object" : "undefined",
+    "AbortController": typeof AbortController,
+    "URL": typeof URL,
+    "Blob": typeof Blob,
+    "File": typeof File,
+    "FileReader": typeof FileReader,
+    "FontFace": typeof FontFace,
+    "IntersectionObserver": typeof IntersectionObserver,
+    "MutationObserver": typeof MutationObserver,
+    "ResizeObserver": typeof ResizeObserver,
+    "OffscreenCanvas": typeof OffscreenCanvas,
+    "createImageBitmap": typeof createImageBitmap,
+    "requestAnimationFrame": typeof requestAnimationFrame,
+    "CSS.supports": typeof CSS !== "undefined" && CSS.supports ? "function" : "undefined"
+};
+
+for (var f in features) {
+    var v = features[f];
+    var color = (v === "undefined" || v === "N/A") ? "#666" : "#0f0";
+    out("  " + f + ": " + v, color);
+}
+
+// 7. Send full report
+out("");
+out("=== Sending report to server ===", "#ff0");
+fetch('/report', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+        type: 'diagnostics',
+        ua: navigator.userAgent,
+        platform: navigator.platform,
+        jit_timing: {
+            interpreted: interpretedTime,
+            jitted: jitTime,
+            speedup: speedup
+        },
+        dfg_timing: {
+            mono: monoTime,
+            poly: polyTime,
+            ratio: ratio
+        },
+        osr_times: osrTimes,
+        features: features,
+        ts: Date.now()
+    })
+}).then(function() {
+    out("[+] Report sent!", "#0f0");
+}).catch(function(e) {
+    out("[-] Report failed: " + e.message, "#f00");
+});
+</script>
+</body>
+</html>

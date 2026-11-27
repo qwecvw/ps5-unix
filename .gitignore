@@ -1,0 +1,12 @@
+secrets/
+__pycache__/
+*.pyc
+*.pem
+*.key
+captive2.log
+server/reports/
+exploits/Byepervisor/
+exploits/PS5-IPV6-Kernel-Exploit/
+exploits/ps5-payload-elfldr/
+exploits/CVE-2023-41993/
+exploits/cve-2024-44308/

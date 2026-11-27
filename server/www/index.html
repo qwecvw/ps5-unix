@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>PS5 Probe</title>
+<style>
+body { background: #1a1a2e; color: #0f0; font-family: monospace; padding: 20px; font-size: 14px; }
+pre { white-space: pre-wrap; word-wrap: break-word; }
+h1 { color: #fff; }
+.section { margin: 10px 0; padding: 10px; background: #16213e; border-radius: 5px; }
+#status { color: #ff0; font-size: 18px; }
+</style>
+</head>
+<body>
+<h1>PS5 Browser Fingerprint</h1>
+<p><a href="/canvas-exploit4.html" style="color:#f00;font-size:20px;text-decoration:underline">>>> STAGE 4: ARB R/W <<<</a></p>
+<p><a href="/canvas-exploit3.html" style="color:#f80;font-size:14px;text-decoration:underline">[stage 3]</a></p>
+<p><a href="/canvas-exploit2.html" style="color:#f80;font-size:14px;text-decoration:underline">[stage 2]</a></p>
+<p><a href="/canvas-exploit.html" style="color:#f80;font-size:14px;text-decoration:underline">[stage 1 - basic UAF]</a></p>
+<p><a href="/canvas-test.html" style="color:#0f0;font-size:14px;text-decoration:underline">[canvas test]</a></p>
+<p><a href="/diag.html" style="color:#0f0;font-size:14px;text-decoration:underline">[diagnostics]</a></p>
+<p><a href="/exploit.html" style="color:#f80;font-size:14px;text-decoration:underline">[exploit - CVE-2023-41993]</a></p>
+<div id="status">Collecting data...</div>
+<div class="section"><h3>User-Agent</h3><pre id="ua"></pre></div>
+<div class="section"><h3>WebKit Features</h3><pre id="webkit"></pre></div>
+<div class="section"><h3>JavaScript Engine</h3><pre id="js"></pre></div>
+<div class="section"><h3>WebGL</h3><pre id="webgl"></pre></div>
+<div class="section"><h3>Canvas</h3><pre id="canvas"></pre></div>
+<div class="section"><h3>APIs Available</h3><pre id="apis"></pre></div>
+<div class="section"><h3>CSS Features</h3><pre id="css"></pre></div>
+<div class="section"><h3>Memory / Performance</h3><pre id="perf"></pre></div>
+<div class="section"><h3>All Navigator Properties</h3><pre id="nav"></pre></div>
+
+<script>
+function $(id) { return document.getElementById(id); }
+function log(id, text) { $(id).textContent += text + '\n'; }
+
+// User-Agent
+log('ua', navigator.userAgent);
+
+// WebKit version detection
+var wk = '';
+try {
+    var m = navigator.userAgent.match(/AppleWebKit\/(\d+[\.\d]*)/);
+    if (m) wk += 'AppleWebKit version: ' + m[1] + '\n';
+    m = navigator.userAgent.match(/Version\/(\d+[\.\d]*)/);
+    if (m) wk += 'Safari/Browser version: ' + m[1] + '\n';
+    m = navigator.userAgent.match(/PlayStation\s*(\d+)\/(\d+[\.\d]*)/i);
+    if (m) wk += 'PlayStation: ' + m[1] + ' FW: ' + m[2] + '\n';
+} catch(e) { wk += 'Parse error: ' + e + '\n'; }
+
+// WebKit feature detection
+var features = [
+    ['CSS.supports', typeof CSS !== 'undefined' && typeof CSS.supports === 'function'],
+    ['Intl.Segmenter', typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function'],
+    ['structuredClone', typeof structuredClone === 'function'],
+    ['Array.at', typeof [].at === 'function'],
+    ['Object.hasOwn', typeof Object.hasOwn === 'function'],
+    ['Array.findLast', typeof [].findLast === 'function'],
+    ['String.replaceAll', typeof ''.replaceAll === 'function'],
+    ['globalThis', typeof globalThis !== 'undefined'],
+    ['Promise.allSettled', typeof Promise.allSettled === 'function'],
+    ['Promise.any', typeof Promise.any === 'function'],
+    ['WeakRef', typeof WeakRef === 'function'],
+    ['FinalizationRegistry', typeof FinalizationRegistry === 'function'],
+    ['Temporal', typeof Temporal !== 'undefined'],
+    ['import.meta', false], // can't test easily
+    ['RegExp lookbehind', (function(){try{new RegExp('(?<=a)');return true;}catch(e){return false;}})()],
+    ['Optional chaining', (function(){try{eval('var x={a:1};x?.a');return true;}catch(e){return false;}})()],
+    ['Nullish coalescing', (function(){try{eval('var x=null;x??1');return true;}catch(e){return false;}})()],
+    ['Private class fields', (function(){try{eval('class C{#x=1}');return true;}catch(e){return false;}})()],
+    ['Top-level await', false],
+    ['ArrayBuffer.transfer', typeof ArrayBuffer.prototype.transfer === 'function'],
+    ['Set methods (union)', typeof Set.prototype.union === 'function'],
+    ['Iterator.from', typeof Iterator !== 'undefined' && typeof Iterator.from === 'function'],
+    ['SharedArrayBuffer', typeof SharedArrayBuffer !== 'undefined'],
+    ['Atomics', typeof Atomics !== 'undefined'],
+    ['WebAssembly', typeof WebAssembly !== 'undefined'],
+    ['WebAssembly.Memory', typeof WebAssembly !== 'undefined' && typeof WebAssembly.Memory === 'function'],
+];
+for (var i = 0; i < features.length; i++) {
+    wk += (features[i][1] ? '✓' : '✗') + ' ' + features[i][0] + '\n';
+}
+log('webkit', wk);
+
+// JS engine info
+var jsinfo = '';
+try {
+    jsinfo += 'typeof eval: ' + typeof eval + '\n';
+    jsinfo += 'typeof Proxy: ' + typeof Proxy + '\n';
+    jsinfo += 'typeof Symbol: ' + typeof Symbol + '\n';
+    jsinfo += 'typeof BigInt: ' + typeof BigInt + '\n';
+    jsinfo += 'typeof Map: ' + typeof Map + '\n';
+    jsinfo += 'typeof WeakMap: ' + typeof WeakMap + '\n';
+    jsinfo += 'typeof Reflect: ' + typeof Reflect + '\n';
+    // Try to detect JIT
+    jsinfo += 'Function constructor: ' + (typeof Function === 'function') + '\n';
+    // ArrayBuffer details
+    var ab = new ArrayBuffer(8);
+    var dv = new DataView(ab);
+    dv.setFloat64(0, 1.1);
+    jsinfo += 'DataView works: true\n';
+    jsinfo += 'ArrayBuffer byteLength: ' + ab.byteLength + '\n';
+    // Check if we can get memory layout hints
+    var arr = new Float64Array(1);
+    arr[0] = 1.1;
+    var u8 = new Uint8Array(arr.buffer);
+    jsinfo += 'Float64 1.1 bytes: [' + u8.join(',') + ']\n';
+    jsinfo += 'Endianness: ' + (u8[0] === 154 ? 'little-endian' : 'big-endian') + '\n';
+} catch(e) { jsinfo += 'Error: ' + e + '\n'; }
+log('js', jsinfo);
+
+// WebGL
+var glinfo = '';
+try {
+    var c = document.createElement('canvas');
+    var gl = c.getContext('webgl2') || c.getContext('webgl') || c.getContext('experimental-webgl');
+    if (gl) {
+        glinfo += 'Context: ' + (c.getContext('webgl2') ? 'WebGL2' : 'WebGL1') + '\n';
+        glinfo += 'Vendor: ' + gl.getParameter(gl.VENDOR) + '\n';
+        glinfo += 'Renderer: ' + gl.getParameter(gl.RENDERER) + '\n';
+        glinfo += 'Version: ' + gl.getParameter(gl.VERSION) + '\n';
+        glinfo += 'Shading: ' + gl.getParameter(gl.SHADING_LANGUAGE_VERSION) + '\n';
+        var dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) {
+            glinfo += 'Unmasked vendor: ' + gl.getParameter(dbg.UNMASKED_VENDOR_WEBGL) + '\n';
+            glinfo += 'Unmasked renderer: ' + gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) + '\n';
+        }
+        glinfo += 'Max texture: ' + gl.getParameter(gl.MAX_TEXTURE_SIZE) + '\n';
+        glinfo += 'Max viewport: ' + JSON.stringify(gl.getParameter(gl.MAX_VIEWPORT_DIMS)) + '\n';
+        glinfo += 'Extensions: ' + (gl.getSupportedExtensions() || []).join(', ') + '\n';
+    } else {
+        glinfo += 'WebGL not available\n';
+    }
+} catch(e) { glinfo += 'Error: ' + e + '\n'; }
+log('webgl', glinfo);
+
+// Canvas fingerprint
+try {
+    var c2 = document.createElement('canvas');
+    c2.width = 200; c2.height = 50;
+    var ctx = c2.getContext('2d');
+    ctx.fillStyle = '#f00';
+    ctx.fillRect(0,0,100,50);
+    ctx.fillStyle = '#0f0';
+    ctx.font = '18px Arial';
+    ctx.fillText('PS5 test 🎮', 10, 30);
+    log('canvas', 'Canvas 2D: works\ntoDataURL: ' + c2.toDataURL().substring(0, 80) + '...');
+} catch(e) { log('canvas', 'Error: ' + e); }
+
+// Available APIs
+var apiList = [
+    'fetch', 'WebSocket', 'Worker', 'ServiceWorker', 'SharedWorker',
+    'Notification', 'MediaDevices', 'RTCPeerConnection', 'Gamepad',
+    'Bluetooth', 'USB', 'Serial', 'Clipboard', 'BroadcastChannel',
+    'MessageChannel', 'IntersectionObserver', 'MutationObserver',
+    'ResizeObserver', 'PerformanceObserver', 'TextEncoder', 'TextDecoder',
+    'URL', 'URLSearchParams', 'AbortController', 'Headers', 'Request', 'Response',
+    'Cache', 'CacheStorage', 'crypto', 'SubtleCrypto',
+    'WebAssembly', 'Intl', 'queueMicrotask', 'requestIdleCallback',
+    'getComputedStyle', 'matchMedia', 'requestAnimationFrame',
+    'indexedDB', 'localStorage', 'sessionStorage',
+    'performance', 'OffscreenCanvas', 'createImageBitmap',
+    'WritableStream', 'ReadableStream', 'TransformStream',
+    'CompressionStream', 'DecompressionStream',
+];
+var apiResult = '';
+for (var i = 0; i < apiList.length; i++) {
+    var name = apiList[i];
+    var exists = (typeof window[name] !== 'undefined') || (typeof self[name] !== 'undefined');
+    apiResult += (exists ? '✓' : '✗') + ' ' + name + '\n';
+}
+log('apis', apiResult);
+
+// CSS features
+var cssResult = '';
+if (typeof CSS !== 'undefined' && CSS.supports) {
+    var cssTests = [
+        ['container queries', 'container-type: inline-size'],
+        ['has selector', 'selector(:has(*))'],
+        ['nesting', 'selector(& div)'],
+        ['color-mix', 'color: color-mix(in srgb, red, blue)'],
+        ['oklch', 'color: oklch(70% 0.1 150)'],
+        ['subgrid', 'grid-template-rows: subgrid'],
+        ['anchor positioning', 'position-anchor: --a'],
+        ['view transitions', 'view-transition-name: x'],
+        ['scroll-timeline', 'scroll-timeline-name: x'],
+    ];
+    for (var i = 0; i < cssTests.length; i++) {
+        try {
+            cssResult += (CSS.supports(cssTests[i][1]) ? '✓' : '✗') + ' ' + cssTests[i][0] + '\n';
+        } catch(e) {
+            cssResult += '? ' + cssTests[i][0] + ' (error)\n';
+        }
+    }
+} else {
+    cssResult += 'CSS.supports not available\n';
+}
+log('css', cssResult);
+
+// Performance / Memory
+var perfInfo = '';
+try {
+    if (performance.memory) {
+        perfInfo += 'JS heap limit: ' + (performance.memory.jsHeapSizeLimit / 1048576).toFixed(1) + ' MB\n';
+        perfInfo += 'JS heap used: ' + (performance.memory.usedJSHeapSize / 1048576).toFixed(1) + ' MB\n';
+        perfInfo += 'JS heap total: ' + (performance.memory.totalJSHeapSize / 1048576).toFixed(1) + ' MB\n';
+    } else {
+        perfInfo += 'performance.memory: not available\n';
+    }
+    if (navigator.deviceMemory) {
+        perfInfo += 'Device memory: ' + navigator.deviceMemory + ' GB\n';
+    }
+    perfInfo += 'Hardware concurrency: ' + (navigator.hardwareConcurrency || 'N/A') + '\n';
+    perfInfo += 'Max touch points: ' + (navigator.maxTouchPoints || 0) + '\n';
+    perfInfo += 'Languages: ' + JSON.stringify(navigator.languages) + '\n';
+    perfInfo += 'Platform: ' + navigator.platform + '\n';
+    perfInfo += 'Cookies enabled: ' + navigator.cookieEnabled + '\n';
+    perfInfo += 'Online: ' + navigator.onLine + '\n';
+    perfInfo += 'Screen: ' + screen.width + 'x' + screen.height + ' @' + (window.devicePixelRatio || 1) + 'x\n';
+    perfInfo += 'Color depth: ' + screen.colorDepth + '\n';
+    perfInfo += 'Inner window: ' + window.innerWidth + 'x' + window.innerHeight + '\n';
+} catch(e) { perfInfo += 'Error: ' + e + '\n'; }
+log('perf', perfInfo);
+
+// All navigator properties
+var navInfo = '';
+try {
+    for (var key in navigator) {
+        try {
+            var val = navigator[key];
+            if (typeof val === 'function') {
+                navInfo += key + ': [function]\n';
+            } else if (typeof val === 'object') {
+                navInfo += key + ': [object ' + (val ? val.constructor.name : 'null') + ']\n';
+            } else {
+                navInfo += key + ': ' + val + '\n';
+            }
+        } catch(e) {
+            navInfo += key + ': [error: ' + e.message + ']\n';
+        }
+    }
+} catch(e) { navInfo += 'Error: ' + e + '\n'; }
+log('nav', navInfo);
+
+// Send data back to server
+try {
+    var data = {
+        ua: navigator.userAgent,
+        webkit: $('webkit').textContent,
+        js: $('js').textContent,
+        webgl: $('webgl').textContent,
+        apis: $('apis').textContent,
+        css: $('css').textContent,
+        perf: $('perf').textContent,
+        nav: $('nav').textContent,
+        timestamp: new Date().toISOString()
+    };
+    fetch('/report', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(data)
+    }).then(function(r) {
+        $('status').textContent = 'Data sent to server ✓';
+        $('status').style.color = '#0f0';
+    }).catch(function(e) {
+        $('status').textContent = 'Send failed (data visible on screen)';
+    });
+} catch(e) {
+    $('status').textContent = 'Fetch not supported (data visible on screen)';
+}
+</script>
+</body>
+</html>

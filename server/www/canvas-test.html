@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html>
+<body style="background:#1a1a2e;color:#0f0;font-family:monospace;padding:10px;font-size:12px">
+<h2 style="color:#fff">PS5 Canvas getContext UAF Test</h2>
+<div id="status" style="color:#ff0;font-size:16px">Running...</div>
+<div id="log" style="max-height:600px;overflow-y:auto;background:#16213e;padding:8px;border-radius:5px;margin-top:10px"></div>
+<script>
+function out(msg, color) {
+    document.getElementById("log").innerHTML += "<p style='margin:2px 0;color:"+(color||"#0f0")+"'>"+msg+"</p>";
+    try {
+        var xhr = new XMLHttpRequest();
+        xhr.open('POST', '/log', false);
+        xhr.setRequestHeader('Content-Type', 'application/json');
+        xhr.send(JSON.stringify({msg: msg, ts: Date.now()}));
+    } catch(e) {}
+}
+
+out("=== Canvas getContext() UAF Probe ===", "#fff");
+out("Testing CVE-2026-43720 variant on FW 14.23");
+out("");
+
+// Phase 1: Check Canvas support
+out("--- Phase 1: Canvas API availability ---", "#ff0");
+
+var c = document.createElement('canvas');
+c.width = 100; c.height = 100;
+
+var has2d = false, hasBitmap = false, hasWebgl = false;
+try {
+    var ctx2d = c.getContext('2d');
+    has2d = !!ctx2d;
+    out("  2d context: " + (has2d ? "YES" : "NO"), has2d ? "#0f0" : "#f00");
+} catch(e) { out("  2d context: ERROR - " + e.message, "#f00"); }
+
+try {
+    var c2 = document.createElement('canvas');
+    var ctxBmp = c2.getContext('bitmaprenderer');
+    hasBitmap = !!ctxBmp;
+    out("  bitmaprenderer context: " + (hasBitmap ? "YES" : "NO"), hasBitmap ? "#0f0" : "#f00");
+} catch(e) { out("  bitmaprenderer context: ERROR - " + e.message, "#f00"); }
+
+try {
+    var c3 = document.createElement('canvas');
+    var ctxGL = c3.getContext('webgl');
+    hasWebgl = !!ctxGL;
+    out("  webgl context: " + (hasWebgl ? "YES" : "NO"), hasWebgl ? "#0f0" : "#f00");
+} catch(e) { out("  webgl context: ERROR - " + e.message, "#f00"); }
+
+try {
+    var c4 = document.createElement('canvas');
+    var ctxGL2 = c4.getContext('webgl2');
+    out("  webgl2 context: " + (!!ctxGL2 ? "YES" : "NO"), !!ctxGL2 ? "#0f0" : "#f00");
+} catch(e) { out("  webgl2 context: ERROR - " + e.message, "#f00"); }
+
+// Phase 2: Test re-entrant getContext behavior
+out("");
+out("--- Phase 2: Re-entrant getContext test ---", "#ff0");
+out("Testing if getter runs during getContext options processing...");
+
+var reentrantTriggered = false;
+var contextOrder = [];
+
+try {
+    var testCanvas = document.createElement('canvas');
+    testCanvas.width = 200;
+    testCanvas.height = 200;
+
+    var options = {};
+    Object.defineProperty(options, 'alpha', {
+        get: function() {
+            out("  [!] Getter for 'alpha' called!", "#f80");
+            reentrantTriggered = true;
+            contextOrder.push('getter');
+            // Try to create a 2d context during bitmaprenderer creation
+            var ctx = testCanvas.getContext('2d');
+            if (ctx) {
+                out("  [!] Created 2d context inside getter!", "#f80");
+                contextOrder.push('2d-in-getter');
+                // Draw something to prove it's real
+                ctx.fillStyle = 'red';
+                ctx.fillRect(0, 0, 50, 50);
+            }
+            return true;
+        }
+    });
+
+    out("  Calling getContext('bitmaprenderer', options)...");
+    var bmpCtx = testCanvas.getContext('bitmaprenderer', options);
+    contextOrder.push('bitmaprenderer-done');
+
+    if (reentrantTriggered) {
+        out("[+] Re-entrant getter TRIGGERED!", "#0f0");
+        out("  Order: " + contextOrder.join(" -> "));
+
+        // Check if the 2d context survived
+        var check2d = testCanvas.getContext('2d');
+        if (check2d) {
+            out("  2d context still alive after bitmaprenderer", "#0f0");
+        } else {
+            out("  [!] 2d context GONE after bitmaprenderer - potential UAF vector!", "#f80");
+        }
+    } else {
+        out("[-] Getter not called during getContext", "#f00");
+    }
+} catch(e) {
+    out("  Exception: " + e.name + " - " + e.message, "#f00");
+    if (e.name === "TypeError") {
+        out("  [*] TypeError may indicate the bug path was hit", "#ff0");
+    }
+}
+
+// Phase 3: Test with dictionary options on different contexts
+out("");
+out("--- Phase 3: Context switching test ---", "#ff0");
+
+try {
+    var c5 = document.createElement('canvas');
+    c5.width = 100; c5.height = 100;
+
+    // First get 2d
+    var first = c5.getContext('2d');
+    out("  First getContext('2d'): " + (first ? "OK" : "null"));
+
+    // Try to switch to bitmaprenderer
+    var second = c5.getContext('bitmaprenderer');
+    out("  Second getContext('bitmaprenderer'): " + (second ? "OK" : "null"));
+
+    // Check if first is now invalidated
+    if (first) {
+        try {
+            first.fillStyle = 'blue';
+            first.fillRect(0,0,10,10);
+            out("  First 2d context still usable: YES", "#0f0");
+        } catch(e2) {
+            out("  First 2d context DEAD: " + e2.message, "#f80");
+        }
+    }
+} catch(e) {
+    out("  Exception: " + e.message, "#f00");
+}
+
+// Phase 4: Spray test - create many Canvas2D contexts
+out("");
+out("--- Phase 4: Canvas spray test ---", "#ff0");
+
+var canvases = [];
+var contexts = [];
+try {
+    for (var i = 0; i < 100; i++) {
+        var cs = document.createElement('canvas');
+        cs.width = 50; cs.height = 50;
+        var ct = cs.getContext('2d');
+        if (ct) {
+            ct.fillStyle = 'rgb(' + (i%256) + ',0,0)';
+            ct.fillRect(0,0,50,50);
+            canvases.push(cs);
+            contexts.push(ct);
+        }
+    }
+    out("  Created " + contexts.length + " Canvas2D contexts", "#0f0");
+
+    // Check memory info
+    if (performance.memory) {
+        out("  Heap: " + (performance.memory.usedJSHeapSize/1024/1024).toFixed(1) + "MB");
+    }
+} catch(e) {
+    out("  Spray stopped at " + contexts.length + ": " + e.message, "#f80");
+}
+
+// Phase 5: FontFaceSet test
+out("");
+out("--- Phase 5: FontFace / FontFaceSet ---", "#ff0");
+
+try {
+    var ff = new FontFace('TestFont', 'url(data:font/woff2;base64,d09GMgABAAAAAA==)');
+    out("  FontFace constructor: OK", "#0f0");
+
+    if (document.fonts) {
+        out("  document.fonts: OK", "#0f0");
+        out("  document.fonts.size: " + document.fonts.size);
+
+        document.fonts.add(ff);
+        out("  fonts.add(): OK, size now: " + document.fonts.size, "#0f0");
+
+        if (typeof document.fonts.load === 'function') {
+            out("  fonts.load(): available", "#0f0");
+        }
+
+        document.fonts.delete(ff);
+        out("  fonts.delete(): OK, size now: " + document.fonts.size);
+    }
+} catch(e) {
+    out("  FontFace error: " + e.message, "#f00");
+}
+
+// Send summary report
+out("");
+out("=== SUMMARY ===", "#fff");
+
+var summary = {
+    canvas2d: has2d,
+    bitmaprenderer: hasBitmap,
+    webgl: hasWebgl,
+    reentrant_getter: reentrantTriggered,
+    context_order: contextOrder,
+    spray_count: contexts.length
+};
+
+var viable = has2d && hasBitmap && reentrantTriggered;
+if (viable) {
+    out("[+] Canvas UAF vector VIABLE on this firmware!", "#0f0");
+    document.getElementById("status").textContent = "VIABLE - Canvas UAF possible!";
+    document.getElementById("status").style.color = "#0f0";
+} else if (has2d && hasBitmap) {
+    out("[?] Canvas contexts available, re-entrant behavior needs more testing", "#ff0");
+    document.getElementById("status").textContent = "PARTIAL - needs more testing";
+    document.getElementById("status").style.color = "#ff0";
+} else {
+    out("[-] Canvas UAF not viable", "#f00");
+    document.getElementById("status").textContent = "NOT VIABLE";
+    document.getElementById("status").style.color = "#f00";
+}
+
+fetch('/report', {
+    method: 'POST',
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({
+        type: 'canvas_uaf_test',
+        ua: navigator.userAgent,
+        platform: navigator.platform,
+        summary: summary,
+        ts: Date.now()
+    })
+}).then(function() {
+    out("[+] Report sent!", "#0f0");
+});
+</script>
+</body>
+</html>
