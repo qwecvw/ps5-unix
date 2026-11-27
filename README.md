@@ -49,6 +49,7 @@
 | CVE-2024-44308 | ❌ | Нужен DFG JIT + SharedArrayBuffer |
 | CVE-2024-23222 | ❌ | Coruna exploit нужен WebAssembly |
 | **CVE-2026-43720** | **✅ РАБОТАЕТ** | Canvas getContext() re-entrant UAF |
+| CVE-2023-42916 | 🔍 Исследуем | WebKit OOB read (Safari 17.0 уязвим, bug 265041) |
 
 ## Прогресс эксплойта (CVE-2026-43720)
 
@@ -58,13 +59,29 @@
 - [x] Heap reclaim: spray 32 Canvas2D 64x64 → dangling context overlay
 - [x] Type confusion: lineWidth 1337→43, globalAlpha 0.1337→0.5
 - [x] Операции через dangling: fillRect, getImageData работают без краша
-- [ ] **Определить точный spray index (aliased canvas)**
-- [ ] **Bidirectional read/write через putImageData/getImageData**
+- [x] Определить точный spray index (aliased canvas)
+- [x] Bidirectional read/write всех полей State (float32/float64/string/transform)
 - [ ] **Info leak: вытащить heap pointer для ASLR bypass**
-- [ ] **Forge Vector для arbitrary read/write**
+- [ ] **Forge lineDash Vector для arbitrary read/write**
 - [ ] Sandbox escape (FreeBSD jail)
 - [ ] Kernel read/write
 - [ ] Загрузка Linux
+
+## Info leak — текущие исследования (Stage 8)
+
+Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Нужен отдельный info leak.
+
+**Тестируем:**
+1. **FontFaceSet::load() UAF** — freed CSSFontFace (192B) reclaim через ArrayBuffer. На 14.10 ликает heap pointers at +0x58/+0x68. Не нужен JIT/SAB/Wasm.
+2. **APNG overread** — malformed APNG frame может читать uninitialized heap. На 14.10 работало, на 14.20 заблокировано.
+3. **CVE-2023-42916** — WebKit OOB read (bug 265041). PS5 Safari 17.0 уязвим (fix в 17.1.2). Нет публичного PoC.
+
+**Не сработало (stages 1-7b):**
+- float64 property scan, drawImage UAF canvas, toDataURL, save/restore, Pattern GC UAF
+- Resizable AB + putImageData, font string probing, transferFromImageBitmap
+- AB spray в freed lineDash Vector, cross-type confusion через AB spray
+
+**Контекст:** ВСЕ исследователи PS5 14.20+ застряли на info leak. Это главный блокер.
 
 ## Как работает UAF
 
