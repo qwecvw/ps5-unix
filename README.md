@@ -47,9 +47,14 @@
 |-----|--------|---------|
 | CVE-2023-41993 | ❌ | Нужен DFG JIT, который отключён |
 | CVE-2024-44308 | ❌ | Нужен DFG JIT + SharedArrayBuffer |
-| CVE-2024-23222 | ❌ | Coruna exploit нужен WebAssembly |
+| CVE-2024-23222 | ❌ | DFG JIT TOCTOU — JIT отключён |
+| CVE-2024-1580 | ❌ | dav1d AV1 decoder, не WebKit |
 | **CVE-2026-43720** | **✅ РАБОТАЕТ** | Canvas getContext() re-entrant UAF |
-| CVE-2023-42916 | 🔍 Исследуем | WebKit OOB read (Safari 17.0 уязвим, bug 265041) |
+| **CVE-2023-42852** | **🔍 Тестируем** | YARR regex OOB read (bug 260173, fix 81ec83a). JIT не нужен! |
+| CVE-2023-42916 | 🔍 Нет PoC | WebKit OOB read (bug 265041, fix в 17.1.2) |
+| CVE-2023-41976 | 🔍 Нет PoC | UAF, ACE (Safari 17.1) |
+| CVE-2023-40447 | 🔍 Нет PoC | Memory handling ACE (Safari 17.1) |
+| CVE-2024-23213 | 🔍 Нет PoC | Memory handling ACE (Safari 17.3) |
 
 ## Прогресс эксплойта (CVE-2026-43720)
 
@@ -67,19 +72,25 @@
 - [ ] Kernel read/write
 - [ ] Загрузка Linux
 
-## Info leak — текущие исследования (Stage 8)
+## Info leak — текущие исследования (Stage 10)
 
 Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Нужен отдельный info leak.
 
-**Тестируем:**
-1. **FontFaceSet::load() UAF** — freed CSSFontFace (192B) reclaim через ArrayBuffer. На 14.10 ликает heap pointers at +0x58/+0x68. Не нужен JIT/SAB/Wasm.
-2. **APNG overread** — malformed APNG frame может читать uninitialized heap. На 14.10 работало, на 14.20 заблокировано.
-3. **CVE-2023-42916** — WebKit OOB read (bug 265041). PS5 Safari 17.0 уязвим (fix в 17.1.2). Нет публичного PoC.
+**Активные направления (Stage 10):**
+1. **CVE-2023-42852 — YARR regex OOB read.** PoC: `/[\q{|34||78}]*/v`. Баг в `compareUTF32Strings()` — при пустых строках обращается к `a[0xFFFFFFFFFFFFFFFF]`. Плюс broken sort comparator = UB в std::sort. JIT не нужен! Тестируем на PS5 (stage10-yarr.html).
+2. **Canvas UAF cross-type spray.** Пробуем заполнить freed Canvas2DContext memory ArrayBuffer backing stores для чтения raw bytes (stage10-xspray.html).
 
-**Не сработало (stages 1-7b):**
-- float64 property scan, drawImage UAF canvas, toDataURL, save/restore, Pattern GC UAF
-- Resizable AB + putImageData, font string probing, transferFromImageBitmap
-- AB spray в freed lineDash Vector, cross-type confusion через AB spray
+**Ещё не протестированные CVE (нет публичных PoC):**
+- CVE-2023-42916 (OOB read), CVE-2023-41976 (UAF), CVE-2023-40447 (mem), CVE-2024-23213 (mem)
+- Все баги security-restricted на WebKit Bugzilla
+
+**Мёртвые направления (Stage 8-9):**
+- FontFaceSet UAF — объекты не фрилятся на 14.23 (FinalizationRegistry подтвердил)
+- APNG overread — декодер блокирует malformed frames на 14.20+
+- RAB OOB — JSC канонизирует NaN, Uint32 возвращает 0
+- RAB + Canvas UAF overlap — разные аллокаторы, краш
+- content-visibility UAF — CSS property только с Safari 18.0
+- CVE-2024-23222 — DFG JIT TOCTOU, JIT отключён
 
 **Контекст:** ВСЕ исследователи PS5 14.20+ застряли на info leak. Это главный блокер.
 

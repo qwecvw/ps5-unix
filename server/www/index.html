@@ -2,11 +2,20 @@
 <html>
 <head><meta charset="utf-8"><title>PS5</title></head>
 <body style="background:#111;color:#0f0;font-family:monospace;padding:20px;font-size:16px">
-<h2>PS5 Stage 8</h2>
-<p><a href="/stage8-fontface.html" style="color:#0f0;font-size:20px">A: FontFaceSet UAF Probe</a></p>
-<p><a href="/stage8-apng.html" style="color:#0f0;font-size:20px">B: APNG Overread Probe</a></p>
-<p><a href="/stage9-rab.html" style="color:#666;font-size:16px">C: RAB Edge Cases (done: NaN canonical)</a></p>
-<p><a href="/stage9-uafrab.html" style="color:#0f0;font-size:20px">D: UAF + RAB Overlap (lightweight)</a></p>
+<h2>PS5 Stage 10</h2>
+<p><a href="/stage10-grow.html" style="color:#f00;font-size:22px">GR: RAB Grow Stale Data Probe</a></p>
+<hr style="border-color:#555">
+<p><a href="/stage10-gradient.html" style="color:#666;font-size:14px">G: Gradient (done: proper JS objects)</a></p>
+<p><a href="/stage10-races.html" style="color:#666;font-size:14px">R: RAB Races (done: bounds re-checked)</a></p>
+<hr style="border-color:#555">
+<p><a href="/stage10-yarr.html" style="color:#666;font-size:14px">YARR Regex (done: no crash)</a></p>
+<p><a href="/stage10-xspray.html" style="color:#666;font-size:14px">Cross-Type Spray (done: no overlap)</a></p>
+<hr style="border-color:#333">
+<h3 style="color:#666">Dead ends (Stage 8-9)</h3>
+<p><a href="/stage8-fontface.html" style="color:#666;font-size:14px">A: FontFaceSet UAF (not freed on 14.23)</a></p>
+<p><a href="/stage8-apng.html" style="color:#666;font-size:14px">B: APNG Overread (blocked on 14.20+)</a></p>
+<p><a href="/stage9-rab.html" style="color:#666;font-size:14px">C: RAB OOB (canonical NaN)</a></p>
+<p><a href="/stage9-uafrab.html" style="color:#666;font-size:14px">D: UAF+RAB (crashes, diff allocators)</a></p>
 <hr style="border-color:#333">
 <p style="color:#666;font-size:12px">Previous: <a href="/canvas-exploit5.html" style="color:#666">S5</a> | <a href="/canvas-exploit6.html" style="color:#666">S6</a></p>
 </body>
