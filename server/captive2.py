@@ -53,6 +53,12 @@ class CaptiveHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, directory=WWW, **kwargs)
 
+    # Only these hosts trigger captive portal redirect
+    CAPTIVE_HOSTS = (
+        'manuals.playstation.net',
+        'ena.net.playstation.net',
+    )
+
     def do_GET(self):
         host = self.headers.get('Host', '?')
         log(f'GET {self.path} Host={host} From={self.client_address[0]}')
@@ -63,12 +69,19 @@ class CaptiveHandler(SimpleHTTPRequestHandler):
             super().do_GET()
             return
 
-        # Everything else: return 302 to trigger captive portal
-        # This is the key - PS5 expects a normal response from Sony servers
-        # Getting a redirect means "captive portal detected"
-        log(f'>>> 302 redirect to captive portal page')
-        self.send_response(302)
-        self.send_header('Location', 'http://10.42.0.1/')
+        # Captive portal detection URLs only → 302 redirect
+        if any(host.startswith(h) for h in self.CAPTIVE_HOSTS):
+            log(f'>>> 302 redirect to captive portal page')
+            self.send_response(302)
+            self.send_header('Location', 'http://10.42.0.1/')
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+            return
+
+        # Everything else (trophy, update, resources) → 404 empty
+        # This prevents PS5 background services from loading our page
+        log(f'>>> 404 (non-captive host)')
+        self.send_response(404)
         self.send_header('Content-Length', '0')
         self.end_headers()
 
