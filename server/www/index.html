@@ -3,10 +3,11 @@
 <head><meta charset="utf-8"><title>PS5</title></head>
 <body style="background:#111;color:#0f0;font-family:monospace;padding:20px;font-size:16px">
 <h2>PS5 Stage 19</h2>
-<p><a href="/stage19-clone.html" style="color:#ff0;font-size:28px;font-weight:bold">*** S19C: structuredClone Index/Tag Confusion (bug 262616) ***</a></p>
-<p><a href="/stage19b-fontface-then.html" style="color:#ff0;font-size:22px">S19B: face.load() .then UAF</a></p>
+<p><a href="/stage19b2-fontface-spray.html" style="color:#ff0;font-size:28px;font-weight:bold">*** S19B2: FontFace .then UAF — broad size sweep spray ***</a></p>
+<p><a href="/stage19-clone.html" style="color:#ff0;font-size:22px">S19C: structuredClone confusion (fixed, no hang)</a></p>
+<p><a href="/stage19b-fontface-then.html" style="color:#0f0;font-size:18px">S19B: face.load() .then — GETTER WORKS, spray miss (hits=0)</a></p>
+<p><a href="/stage18-images.html" style="color:#ff0;font-size:22px">S18: Crafted PNG/JPEG — C++ decoder probe</a></p>
 <p><a href="/stage19-fontface-then.html" style="color:#666;font-size:14px">S19: old (fonts.load — getter never fires)</a></p>
-<p><a href="/stage18-images.html" style="color:#666;font-size:14px">S18: IMAGE DECODER: Crafted PNG/JPEG heap leak</a></p>
 <hr style="border-color:#555">
 <h3 style="color:#666">Stage 17 (canvas deep, all dead)</h3>
 <p><a href="/stage17-canvas-deep.html" style="color:#666;font-size:14px">CANVAS DEEP: ImageBitmap/Pattern/Vector (all checked)</a></p>
