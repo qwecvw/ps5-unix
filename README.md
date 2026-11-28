@@ -116,6 +116,59 @@ Probe C: .loaded promise + re-entrant destruction
 Probe D: Symbol.toPrimitive on FontFace during load
 Probe E: fonts.ready + immediate destruction
 
+### Stage 22 — RAB TypedArray Sort TOCTOU (подтверждён, не exploitable)
+
+**JSC sort() НЕ перепроверяет длину TypedArray после RAB resize в comparator callback.**
+
+Подтверждённый баг:
+- Float64Array/Int32Array/Uint32Array.sort() захватывает length до comparator
+- Comparator вызывает `rab.resize(small)` — sort продолжает с old length
+- OOB read/write в пределах *той же* физической аллокации RAB
+
+Результаты S22 (6 тестов A-F):
+- **A: Float64Array sort + shrink** — sort продолжает OOB, но значения = stale data из исходного fill
+- **B: set + Proxy + shrink** — `ta.set(proxySrc)` выбрасывает TypeError при OOB
+- **C: Int32Array sort + shrink** — 372 вызова comparator, OOB значения = stale (оригинальные `ia.length-i`)
+- **D: valueOf TOCTOU** — `u8.set(evil)` shrink в valueOf, `set` кидает TypeError
+- **E: Array.from + RAB** — `Array.from(f64, fn)` возвращает undefined после shrink
+- **F: slice + Symbol.species** — species getter срабатывает, но slice возвращает нули
+
+Результаты S22B (6 тестов A-F):
+- **A: sort OOB write + grow** — nonzero=2/25 после grow. **grow() ОБНУЛЯЕТ!**
+- **B: 3 цикла sort+grow** — все 0/23 past boundary. grow() всегда зануляет
+- **C: Uint32Array sort OOB** — ua[2..99]=ALL ZERO после grow
+- **D: sort + allocation spray** — unexpected=0/23. Spray не попадает в RAB allocation
+- **E: Range + DOM removal** — Range корректно отслеживает удаление нод
+- **F: Custom elements lifecycle** — 4 connected + 4 disconnected, re-entrant safe
+
+**Вывод: баг РЕАЛЬНЫЙ, но НЕ exploitable для info leak:**
+1. RAB не освобождает физ. память при shrink (stale data из собственной аллокации)
+2. grow() зануляет новые байты (OOB-записи НЕ переживают grow)
+3. OOB значения = оригинальные fill данные, не heap pointers
+
+### Stage 21 — CVE-2024-40782 Ruby Layout UAF (backported, dead)
+
+Тесты A-D: basic ruby crash, table+caption+insertNode, soft trigger, MutationObserver.
+**ВСЕ 4 варианта прошли без краша.** Sony backportировала фикс на 14.23.
+
+### Stage 20D-20F — drawImageFromRect / Fonts / DecompressionStream
+
+**S20D drawImageFromRect OOB (dead):**
+- drawImageFromRect и стандартный drawImage clip/fill OOB areas
+- 1x1 PNG: transparent (0,0,0,0). 64x64 opaque: fills OOB with black (0,0,0,255)
+- Compositor заполняет OOB, не утекает heap data
+
+**S20E TOCTOU + RAB ImageData + Proxy (dead):**
+- setTransform dict TOCTOU: getters fires (a,b,c,d,e,f) но не exploitable
+- RAB ImageData: PS5 **ОТКЛОНЯЕТ** RAB-backed Uint8ClampedArray в ImageData constructor
+- Proxy на DOM: **ОТКЛОНЯЕТСЯ** WebIDL strict instanceof checks
+
+**S20F Crafted Fonts + DecompressionStream (dead):**
+- 6 crafted TTF fonts: PS5 font renderer полностью hardened
+- Malformed fonts либо не рендерятся, либо рендерятся идентично valid
+- DecompressionStream: proper error handling для всех corrupted/truncated данных
+- CSS misc: calc(1e308), 200-deep innerHTML, adoptNode — OOM crash (не exploitable)
+
 ### Stage 18 — Crafted Image Decoder Probe
 
 13 тестов (IA-IM): crafted PNG/JPEG с испорченными заголовками, truncated data, oversized dimensions.

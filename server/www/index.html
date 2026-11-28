@@ -2,8 +2,18 @@
 <html>
 <head><meta charset="utf-8"><title>PS5</title></head>
 <body style="background:#111;color:#0f0;font-family:monospace;padding:20px;font-size:16px">
-<h2>PS5 Stage 20</h2>
-<p><a href="/stage20c-drawfromrect.html" style="color:#ff0;font-size:28px;font-weight:bold">*** S20C: drawImageFromRect OOB + Error.stack ***</a></p>
+<h2>PS5 Stage 22 — RAB TOCTOU (confirmed, not exploitable)</h2>
+<p><a href="/stage22b-sort-oobw.html" style="color:#666;font-size:18px">S22B: Sort OOB Write — grow() zeroes (dead)</a></p>
+<p><a href="/stage22-rab-sort.html" style="color:#666;font-size:18px">S22: sort TOCTOU — OOB in stale alloc (dead)</a></p>
+<hr style="border-color:#555">
+<h3 style="color:#666">Stage 21 (CVE-2024-40782 — backported, dead)</h3>
+<p><a href="/stage21-ruby-uaf.html" style="color:#666;font-size:14px">S21: Ruby Layout UAF — no crash on 14.23</a></p>
+<hr style="border-color:#ff0">
+<h3>Stage 20</h3>
+<p><a href="/stage20f-fonts.html" style="color:#666;font-size:14px">S20F: Crafted Fonts + DecompressionStream (all dead)</a></p>
+<p><a href="/stage20e-toctou.html" style="color:#666;font-size:14px">S20E: TOCTOU + RAB ImageData (all dead)</a></p>
+<p><a href="/stage20d-imgfromrect.html" style="color:#666;font-size:14px">S20D: drawImageFromRect OOB (compositor fill, dead)</a></p>
+<p><a href="/stage20c-drawfromrect.html" style="color:#0f0;font-size:18px">S20C: drawImageFromRect OOB + Error.stack</a></p>
 <p><a href="/stage20b-canvas-deep.html" style="color:#0f0;font-size:18px">S20B: 78 props found, drawImageFromRect discovered</a></p>
 <p><a href="/stage20-xtype.html" style="color:#0f0;font-size:18px">S20: Cross-Type (DAZ confirmed, NaN rejected)</a></p>
 <hr style="border-color:#555">
