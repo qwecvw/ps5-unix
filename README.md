@@ -116,6 +116,39 @@ Probe C: .loaded promise + re-entrant destruction
 Probe D: Symbol.toPrimitive on FontFace during load
 Probe E: fonts.ready + immediate destruction
 
+### Stage 24 — Cross-Type Spray (bmalloc size class isolation, dead)
+
+**S24 Direct AB spray (crashed):**
+- ArrayBuffer backing stores в ДРУГОМ bmalloc size class, чем Canvas2D context
+- Прямой AB spray без same-type spray = instant SEGFAULT
+
+**S24B Cross-Type Relay (confirmed GC relay, AB mismatch):**
+- **Test A (Relay):** Same-type spray HIT idx=9. Marker 77777.77777 confirmed. After GC: lw=1 (spray ctx FREED!). After AB spray: still 1 — AB не рекламирует
+- **Test B:** 380 ABs across 19 sizes без same-type = crash
+- **Test C:** Warmup 30 + free + GC + UAF + 520 ABs = crash
+
+**Вывод:** GC relay РАБОТАЕТ (spray context IS freed), но AB backing stores в другом bmalloc size class. ISO_ALLOCATED на CanvasRenderingContext2D = cross-type spray с ANY другим типом невозможен.
+
+### Stage 23 — Editing Re-entrancy + CVE TOCTOU (all dead)
+
+**S23 execCommand + MutationObserver re-entrancy (6 tests, all passed):**
+- **A:** insertHTML + MO — MO НЕ срабатывает во время execCommand (mutCount=0)
+- **B:** delete + beforeinput — beforeinput fires! Re-entrant execCommand("bold") РАБОТАЕТ. Но краша нет
+- **C:** formatBlock + MO — MO не сработал
+- **D:** undo + Selection — undo OK
+- **E:** insertHTML nested + shadow DOM — всё стабильно
+- **F:** paste + Range — 10x insert+undo cycle OK
+
+**S23B Uint32Array OOB + CVE-2023-38600 copyWithin:**
+- **Test D:** Canvas UAF state read — все поля читаются (spray hit), hex dump OK
+- **Test F:** CVE-2023-38600 copyWithin TOCTOU — **ПРОПАТЧЕН** на 14.23. copyWithin completed OK
+
+**S23C Crash isolation (8 step tests):**
+- Все операции работают при spray hit
+- Краши ТОЛЬКО от spray miss (нондетерминистическая heap alignment)
+- getImageData, strings, lineDash, transform — всё стабильно
+- **НИ ОДИН field не содержит heap pointers** — только logical state values
+
 ### Stage 22 — RAB TypedArray Sort TOCTOU (подтверждён, не exploitable)
 
 **JSC sort() НЕ перепроверяет длину TypedArray после RAB resize в comparator callback.**

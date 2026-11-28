@@ -2,7 +2,14 @@
 <html>
 <head><meta charset="utf-8"><title>PS5</title></head>
 <body style="background:#111;color:#0f0;font-family:monospace;padding:20px;font-size:16px">
-<h2>PS5 Stage 22 — RAB TOCTOU (confirmed, not exploitable)</h2>
+<h2>PS5 Stage 23 — Editing UAF + CVE TOCTOU</h2>
+<p><a href="/stage24b-xtype-relay.html" style="color:#f00;font-size:28px;font-weight:bold">*** S24B: Cross-Type Relay — same-type first, replace with AB ***</a></p>
+<p><a href="/stage24-xtype-ab.html" style="color:#666;font-size:14px">S24: Direct AB spray (crashed — wrong size class)</a></p>
+<p><a href="/stage23c-crash-isolate.html" style="color:#0f0;font-size:18px">S23C: Crash isolation (spray miss = crash, all ops OK)</a></p>
+<p><a href="/stage23b-uint32-oob.html" style="color:#ff0;font-size:22px">S23B: Uint32 OOB + CVE-2023-38600 (patched)</a></p>
+<p><a href="/stage23-editing.html" style="color:#ff0;font-size:22px">S23: execCommand + MutationObserver re-entrancy</a></p>
+<hr style="border-color:#555">
+<h3 style="color:#666">Stage 22 (RAB TOCTOU — confirmed, not exploitable)</h3>
 <p><a href="/stage22b-sort-oobw.html" style="color:#666;font-size:18px">S22B: Sort OOB Write — grow() zeroes (dead)</a></p>
 <p><a href="/stage22-rab-sort.html" style="color:#666;font-size:18px">S22: sort TOCTOU — OOB in stale alloc (dead)</a></p>
 <hr style="border-color:#555">
