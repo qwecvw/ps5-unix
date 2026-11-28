@@ -1,0 +1,415 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S18IMG</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:12px;margin-top:10px;white-space:pre;max-height:90vh;overflow-y:auto"></div>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){var d=document.getElementById("s");d.textContent+=s+"\n";d.scrollTop=d.scrollHeight;}
+function hexbyte(b){return ("0"+b.toString(16)).slice(-2);}
+function hexdump(u8,off,len){var h="";for(var i=off;i<Math.min(off+len,u8.length);i++)h+=hexbyte(u8[i]);return h;}
+
+var tests=[];
+var tIdx=0;
+var nextCalled=false;
+var watchdog=null;
+function next(){
+  if(nextCalled)return;
+  nextCalled=true;
+  if(watchdog){clearTimeout(watchdog);watchdog=null;}
+  if(tIdx<tests.length){
+    var t=tests[tIdx++];
+    S("["+tIdx+"/"+tests.length+"] "+t.name);
+    nextCalled=false;
+    watchdog=setTimeout(function(){
+      if(!nextCalled){L(t.name+": WATCHDOG 20s");next();}
+    },20000);
+    try{t.fn();}catch(e){L(t.name+": UNCAUGHT: "+e.message);next();}
+  }else{
+    S("ALL DONE");
+    L("=== S18IMG ALL DONE ===");
+    try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s18img"}');}catch(e){}
+  }
+}
+
+// Helper: load image, draw to canvas, read pixels, report
+function testImage(name, url, expectedW, expectedH, callback){
+  var img=new Image();
+  var done=false;
+  img.onload=function(){
+    if(done)return;done=true;
+    L(name+": loaded "+img.width+"x"+img.height+" (natural: "+img.naturalWidth+"x"+img.naturalHeight+")");
+
+    var w=Math.min(img.naturalWidth||img.width,512);
+    var h=Math.min(img.naturalHeight||img.height,512);
+    if(w<=0||h<=0){L(name+": zero dims");callback(null);return;}
+
+    var c=document.createElement("canvas");
+    c.width=w;c.height=h;
+    var ctx=c.getContext("2d");
+
+    // Clear to known pattern first
+    var id=ctx.createImageData(w,h);
+    for(var i=0;i<id.data.length;i+=4){id.data[i]=0;id.data[i+1]=0;id.data[i+2]=0;id.data[i+3]=0;}
+    ctx.putImageData(id,0,0);
+
+    try{
+      ctx.drawImage(img,0,0);
+    }catch(e){
+      L(name+": drawImage err: "+e.message);
+      callback(null);return;
+    }
+
+    try{
+      var px=ctx.getImageData(0,0,w,h);
+      callback(px,w,h);
+    }catch(e){
+      L(name+": getImageData err: "+e.message);
+      callback(null);
+    }
+  };
+  img.onerror=function(){
+    if(done)return;done=true;
+    L(name+": load ERROR");
+    callback(null);
+  };
+  img.src=url;
+}
+
+// Analyze pixel data for anomalies
+function analyzePixels(name, px, w, h, knownR, knownG, knownB){
+  if(!px){next();return;}
+  var total=w*h;
+  var known=0,zero=0,other=0;
+  var otherSamples=[];
+
+  for(var i=0;i<px.data.length;i+=4){
+    var r=px.data[i],g=px.data[i+1],b=px.data[i+2],a=px.data[i+3];
+    if(r===knownR&&g===knownG&&b===knownB) known++;
+    else if(r===0&&g===0&&b===0&&a===0) zero++;
+    else{
+      other++;
+      if(otherSamples.length<5){
+        otherSamples.push({offset:i/4,r:r,g:g,b:b,a:a});
+      }
+    }
+  }
+
+  L(name+": "+w+"x"+h+" known="+known+" zero="+zero+" other="+other+" total="+total);
+  if(other>0){
+    L(name+": *** UNEXPECTED PIXEL DATA ("+other+" pixels) ***");
+    for(var i=0;i<otherSamples.length;i++){
+      var s=otherSamples[i];
+      L(name+": px["+s.offset+"]=rgba("+s.r+","+s.g+","+s.b+","+s.a+")");
+    }
+
+    // Check for pointer-like patterns in raw bytes
+    var u8=px.data;
+    for(var off=0;off<Math.min(u8.length,256);off+=8){
+      var h="";for(var j=0;j<8&&off+j<u8.length;j++)h+=hexbyte(u8[off+j]);
+      // Look for typical heap pointers (0x00007fXXXXXXXX)
+      if(u8[off+7]===0x00&&u8[off+6]===0x00&&u8[off+5]===0x7f){
+        L(name+": *** POSSIBLE HEAP PTR at byte "+off+": "+h+" ***");
+      }
+    }
+  }
+
+  // Also check edges for uninitialized data
+  if(w>8&&h>8){
+    var edgeOther=0;
+    // Bottom-right corner
+    for(var y=h-4;y<h;y++){
+      for(var x=w-4;x<w;x++){
+        var off=(y*w+x)*4;
+        var r=px.data[off],g=px.data[off+1],b=px.data[off+2],a=px.data[off+3];
+        if(r!==knownR||g!==knownG||b!==knownB){
+          if(r!==0||g!==0||b!==0||a!==0) edgeOther++;
+        }
+      }
+    }
+    if(edgeOther>0) L(name+": edge anomalies: "+edgeOther);
+  }
+
+  next();
+}
+
+function go(){
+document.getElementById("b").style.display="none";
+L("=== S18IMG: Crafted Image Decoder Probe ===");
+S("running...");
+
+// ====== IA: Valid PNG reference ======
+tests.push({name:"IA-valid-png", fn:function(){
+  L("--- IA: valid.png reference ---");
+  testImage("IA","/crafted/valid.png",64,64,function(px,w,h){
+    analyzePixels("IA",px,w,h,0xFF,0x00,0x00);
+  });
+}});
+
+// ====== IB: Oversized IHDR (256x256 header, 4x4 data) ======
+tests.push({name:"IB-oversized-ihdr", fn:function(){
+  L("--- IB: oversized-ihdr.png ---");
+  testImage("IB","/crafted/oversized-ihdr.png",256,256,function(px,w,h){
+    if(!px){next();return;}
+    // Should be: 4x4 pixels of 0xDEADBEEF at top-left, rest zero/error
+    // If decoder reads uninitialized memory for missing rows: LEAK
+    var deadbeef=0,zero=0,other=0;
+    var otherSamples=[];
+    for(var i=0;i<px.data.length;i+=4){
+      var r=px.data[i],g=px.data[i+1],b=px.data[i+2],a=px.data[i+3];
+      if(r===0xDE&&g===0xAD&&b===0xBE&&a===0xEF) deadbeef++;
+      else if(r===0&&g===0&&b===0&&a===0) zero++;
+      else{
+        other++;
+        if(otherSamples.length<10) otherSamples.push({offset:i/4,r:r,g:g,b:b,a:a});
+      }
+    }
+    L("IB: "+w+"x"+h+" deadbeef="+deadbeef+" zero="+zero+" other="+other);
+    if(other>0){
+      L("IB: *** UNINITIALIZED DATA FROM DECODER ***");
+      for(var j=0;j<otherSamples.length;j++){
+        var s=otherSamples[j];
+        L("IB: px["+s.offset+"]=rgba("+s.r+","+s.g+","+s.b+","+s.a+")");
+      }
+    }
+    next();
+  });
+}});
+
+// ====== IC: Truncated IDAT ======
+tests.push({name:"IC-truncated-idat", fn:function(){
+  L("--- IC: truncated-idat.png ---");
+  testImage("IC","/crafted/truncated-idat.png",64,64,function(px,w,h){
+    if(!px){next();return;}
+    // Partial decompression: some rows valid, rest uninitialized?
+    var known=0,zero=0,other=0;
+    for(var i=0;i<px.data.length;i+=4){
+      var r=px.data[i],g=px.data[i+1],b=px.data[i+2],a=px.data[i+3];
+      if(r===0xAA&&g===0xBB&&b===0xCC&&a===0xFF) known++;
+      else if(r===0&&g===0&&b===0&&a===0) zero++;
+      else{other++;if(other<=3)L("IC: px["+(i/4)+"]=rgba("+r+","+g+","+b+","+a+")");}
+    }
+    L("IC: known="+known+" zero="+zero+" other="+other);
+    if(other>0) L("IC: *** DECODER LEFT UNINITIALIZED DATA ***");
+    next();
+  });
+}});
+
+// ====== ID: Interlaced truncated ======
+tests.push({name:"ID-interlaced-trunc", fn:function(){
+  L("--- ID: interlaced-trunc.png ---");
+  testImage("ID","/crafted/interlaced-trunc.png",64,64,function(px,w,h){
+    if(!px){next();return;}
+    var known=0,zero=0,other=0;
+    for(var i=0;i<px.data.length;i+=4){
+      var r=px.data[i],g=px.data[i+1],b=px.data[i+2],a=px.data[i+3];
+      if(r===0xFF&&g===0x00&&b===0xFF&&a===0xFF) known++;
+      else if(r===0&&g===0&&b===0&&a===0) zero++;
+      else{other++;if(other<=3)L("ID: px["+(i/4)+"]=rgba("+r+","+g+","+b+","+a+")");}
+    }
+    L("ID: known="+known+" zero="+zero+" other="+other);
+    if(other>0) L("ID: *** INTERLACE DECODER LEAK ***");
+    next();
+  });
+}});
+
+// ====== IE: Huge dimensions PNG ======
+tests.push({name:"IE-huge-dims-png", fn:function(){
+  L("--- IE: huge-dims.png (65535x1) ---");
+  testImage("IE","/crafted/huge-dims.png",65535,1,function(px,w,h){
+    if(!px){L("IE: no pixel data (rejected or OOM)");next();return;}
+    L("IE: got pixels "+w+"x"+h);
+    var zero=0,other=0;
+    for(var i=0;i<Math.min(px.data.length,4000);i+=4){
+      if(px.data[i]===0&&px.data[i+1]===0&&px.data[i+2]===0&&px.data[i+3]===0) zero++;
+      else other++;
+    }
+    L("IE: first 1000px: zero="+zero+" other="+other);
+    next();
+  });
+}});
+
+// ====== IF: Multi-IDAT PNG ======
+tests.push({name:"IF-multi-idat", fn:function(){
+  L("--- IF: multi-idat.png ---");
+  testImage("IF","/crafted/multi-idat.png",32,32,function(px,w,h){
+    analyzePixels("IF",px,w,h,-1,-1,-1); // no known color, check for anomalies
+  });
+}});
+
+// ====== IG: Bad CRC PNG ======
+tests.push({name:"IG-bad-crc", fn:function(){
+  L("--- IG: bad-crc.png ---");
+  testImage("IG","/crafted/bad-crc.png",64,64,function(px,w,h){
+    if(!px){next();return;}
+    var known=0,zero=0,other=0;
+    for(var i=0;i<px.data.length;i+=4){
+      if(px.data[i]===0xDD&&px.data[i+1]===0xDD&&px.data[i+2]===0xDD) known++;
+      else if(px.data[i]===0&&px.data[i+3]===0) zero++;
+      else other++;
+    }
+    L("IG: known="+known+" zero="+zero+" other="+other);
+    next();
+  });
+}});
+
+// ====== IH: Long text chunks PNG ======
+tests.push({name:"IH-long-text", fn:function(){
+  L("--- IH: long-text.png (100KB tEXt) ---");
+  testImage("IH","/crafted/long-text.png",8,8,function(px,w,h){
+    if(!px){next();return;}
+    var known=0,zero=0,other=0;
+    for(var i=0;i<px.data.length;i+=4){
+      if(px.data[i]===0xFF&&px.data[i+1]===0&&px.data[i+2]===0) known++;
+      else if(px.data[i]===0&&px.data[i+3]===0) zero++;
+      else other++;
+    }
+    L("IH: known="+known+" zero="+zero+" other="+other);
+    if(other>0) L("IH: *** TEXT CHUNK OVERFLOW INTO PIXELS ***");
+    next();
+  });
+}});
+
+// ====== II: Profile conflict PNG ======
+tests.push({name:"II-profile-conflict", fn:function(){
+  L("--- II: profile-conflict.png ---");
+  testImage("II","/crafted/profile-conflict.png",16,16,function(px,w,h){
+    analyzePixels("II",px,w,h,0xCC,0xCC,0xCC);
+  });
+}});
+
+// ====== IJ: Bad DQT JPEG ======
+tests.push({name:"IJ-bad-dqt-jpg", fn:function(){
+  L("--- IJ: bad-dqt.jpg ---");
+  testImage("IJ","/crafted/bad-dqt.jpg",8,8,function(px,w,h){
+    if(!px){next();return;}
+    var zero=0,other=0;
+    for(var i=0;i<px.data.length;i+=4){
+      if(px.data[i]===0&&px.data[i+1]===0&&px.data[i+2]===0) zero++;
+      else other++;
+    }
+    L("IJ: zero="+zero+" other="+other);
+    if(other>0){
+      L("IJ: has pixel data from malformed JPEG");
+      var s="";
+      for(var i=0;i<Math.min(px.data.length,32);i++) s+=hexbyte(px.data[i]);
+      L("IJ: first 32B: "+s);
+    }
+    next();
+  });
+}});
+
+// ====== IK: Huge dims JPEG ======
+tests.push({name:"IK-huge-dims-jpg", fn:function(){
+  L("--- IK: huge-dims.jpg (65535x65535) ---");
+  testImage("IK","/crafted/huge-dims.jpg",65535,65535,function(px,w,h){
+    if(!px){L("IK: no pixel data (rejected or OOM)");next();return;}
+    L("IK: got pixels "+w+"x"+h+" (!) ");
+    next();
+  });
+}});
+
+// ====== IL: createImageBitmap from crafted images ======
+tests.push({name:"IL-bitmap-crafted", fn:function(){
+  L("--- IL: createImageBitmap from crafted ---");
+  var crafted=[
+    "/crafted/oversized-ihdr.png",
+    "/crafted/truncated-idat.png",
+    "/crafted/interlaced-trunc.png"
+  ];
+  var ci=0;
+  function nextCrafted(){
+    if(ci>=crafted.length){next();return;}
+    var url=crafted[ci];
+    ci++;
+    var img=new Image();
+    img.onload=function(){
+      L("IL: "+url+" loaded "+img.width+"x"+img.height);
+      createImageBitmap(img).then(function(bmp){
+        L("IL: bitmap "+bmp.width+"x"+bmp.height);
+        // Draw to canvas and read
+        var c=document.createElement("canvas");
+        c.width=Math.min(bmp.width,256);c.height=Math.min(bmp.height,256);
+        var ctx=c.getContext("2d");
+        ctx.drawImage(bmp,0,0);
+        var px=ctx.getImageData(0,0,c.width,c.height);
+        var zero=0,other=0;
+        for(var i=0;i<px.data.length;i+=4){
+          if(px.data[i]===0&&px.data[i+1]===0&&px.data[i+2]===0&&px.data[i+3]===0) zero++;
+          else other++;
+        }
+        L("IL: "+url+" zero="+zero+" other="+other);
+        bmp.close();
+        nextCrafted();
+      }).catch(function(e){
+        L("IL: "+url+" bitmap err: "+e.message);
+        nextCrafted();
+      });
+    };
+    img.onerror=function(){
+      L("IL: "+url+" load error");
+      nextCrafted();
+    };
+    img.src=url;
+  }
+  nextCrafted();
+}});
+
+// ====== IM: Fetch crafted as ArrayBuffer and inspect raw bytes ======
+tests.push({name:"IM-fetch-raw", fn:function(){
+  L("--- IM: fetch + decode inspection ---");
+  // Fetch oversized PNG as arraybuffer, decode via createImageBitmap(blob)
+  fetch("/crafted/oversized-ihdr.png").then(function(resp){
+    return resp.arrayBuffer();
+  }).then(function(ab){
+    L("IM: fetched oversized PNG: "+ab.byteLength+" bytes");
+    var blob=new Blob([ab],{type:"image/png"});
+    return createImageBitmap(blob);
+  }).then(function(bmp){
+    L("IM: decoded bitmap: "+bmp.width+"x"+bmp.height);
+    // If decoder honored the 256x256 IHDR despite only 4x4 data:
+    if(bmp.width===256||bmp.height===256){
+      L("IM: *** DECODER ACCEPTED OVERSIZED IHDR ***");
+      var c=document.createElement("canvas");
+      c.width=256;c.height=256;
+      var ctx=c.getContext("2d");
+      ctx.drawImage(bmp,0,0);
+      var px=ctx.getImageData(0,0,256,256);
+      // Check row 5+ for uninitialized data
+      var uninit=0;
+      for(var y=5;y<256;y++){
+        for(var x=0;x<256;x++){
+          var off=(y*256+x)*4;
+          if(px.data[off]!==0||px.data[off+1]!==0||px.data[off+2]!==0||px.data[off+3]!==0) uninit++;
+        }
+      }
+      L("IM: rows 5-255 nonzero pixels: "+uninit);
+      if(uninit>0){
+        L("IM: *** UNINITIALIZED HEAP DATA FROM DECODER! ***");
+        // Dump first few non-zero pixels from row 5+
+        for(var y=5;y<256;y++){
+          for(var x=0;x<256;x++){
+            var off=(y*256+x)*4;
+            if(px.data[off]!==0||px.data[off+1]!==0||px.data[off+2]!==0){
+              L("IM: px["+x+","+y+"]=rgba("+px.data[off]+","+px.data[off+1]+","+px.data[off+2]+","+px.data[off+3]+")");
+              if(--uninit<=0||uninit>10)break;
+            }
+          }
+          if(uninit<=0)break;
+        }
+      }
+    }
+    bmp.close();
+    next();
+  }).catch(function(e){
+    L("IM: err: "+e.message);
+    next();
+  });
+}});
+
+next();
+}
+</script>
+</body>
+</html>

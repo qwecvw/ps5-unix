@@ -51,10 +51,15 @@
 | CVE-2024-1580 | ❌ | dav1d AV1 decoder, не WebKit |
 | **CVE-2026-43720** | **✅ РАБОТАЕТ** | Canvas getContext() re-entrant UAF |
 | CVE-2023-42852 | ❌ | YARR regex OOB — /v flag работает, regex не крашит (пропатчен) |
-| CVE-2023-42916 | 🔍 Нет PoC | WebKit OOB read (bug 265041, fix в 17.1.2) |
-| CVE-2023-41976 | 🔍 Нет PoC | UAF, ACE (Safari 17.1) |
-| CVE-2023-40447 | 🔍 Нет PoC | Memory handling ACE (Safari 17.1) |
-| CVE-2024-23213 | 🔍 Нет PoC | Memory handling ACE (Safari 17.3) |
+| CVE-2023-42916 | ❌ | B3 JIT ExtractRegister overflow — ТРЕБУЕТ JIT |
+| CVE-2023-42917 | ❌ | flattenDictionaryStructure race — ТРЕБУЕТ JIT threads |
+| CVE-2023-41976 | ❌ | ScrollbarsControllerMac.mm UAF — macOS only |
+| CVE-2023-40447 | ❌ | AudioSessionRoutingArbitratorProxyCocoa UAF — Cocoa only |
+| CVE-2024-23213 | 🔍 Тест | EME requestMediaKeySystemAccess UAF — нужно проверить EME на PS5 |
+| CVE-2023-42950 | 🔍 Тест | URLParser stale pointer (WTF, кросс-платформ, крашит) |
+| **Bug 262616** | **🔍 ТЕСТ** | **structuredClone index/NonIndexPropertiesTag confusion** |
+| Bug 263794 | 🔍 Тест | RAB resize + ArrayBufferView fail в structuredClone |
+| Bug 265975 | 🔍 Тест | CloneSerializer/Deserializer objectPool mismatch |
 
 ## Прогресс эксплойта (CVE-2026-43720)
 
@@ -76,11 +81,47 @@
 
 Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Нужен отдельный info leak.
 
-**Не протестированные CVE (нет публичных PoC):**
-- CVE-2023-42916 (OOB read), CVE-2023-41976 (UAF), CVE-2023-40447 (mem), CVE-2024-23213 (mem)
-- Все баги security-restricted на WebKit Bugzilla
+### CVE deep research (Stage 19 CVE analysis)
 
-### Stage 16 — Streams API + RAB OOB (текущий)
+Проанализированы актуальные коммиты-фиксы через diff WebKitGTK тегов 2.42.1-2.42.5:
+
+**МЁРТВЫЕ (требуют JIT или platform-specific):**
+- CVE-2023-42916: B3 JIT `ExtractRegister` overflow (`lowWidth == datasize`), файл `B3LowerToAir.cpp`
+- CVE-2023-42917: `flattenDictionaryStructure` race между JIT compiler threads, `Structure.cpp`
+- CVE-2023-40447: `AudioSessionRoutingArbitratorProxyCocoa.mm` — Cocoa-only
+- CVE-2023-41976: `ScrollbarsControllerMac.mm` — Mac-only
+- IndexedDB UAF (bug 264180): indexedDB отключён на PS5
+
+**ЖИВЫЕ (кросс-платформенные, тестируем):**
+- **Bug 262616**: `structuredClone` index `0xFFFFFFFD` совпадает с `NonIndexPropertiesTag` — type confusion в десериализаторе
+- **Bug 263794**: RAB resize во время `structuredClone` создаёт failed ArrayBufferView
+- **Bug 265975**: `objectPool` mismatch в CloneSerializer/Deserializer
+- **CVE-2024-23213**: EME `requestMediaKeySystemAccess` raw Document* UAF
+- **CVE-2023-42950**: URLParser stale pointer после buffer reallocation
+
+### Stage 19 — FontFace.prototype.then UAF (текущий)
+
+Техника ZigZagBoi1 (подтверждена на 14.00/14.10, тестируем на 14.23):
+- **FontFace.prototype.then** getter перехватывает thenable check во время `document.fonts.load()`
+- Внутри getter: удаление style element + force layout = free CSSFontFace (192 байта)
+- ArrayBuffer spray рекламирует freed память
+- Engine continuation пишет heap pointers на +0x58/+0x68 через ~60ms
+- ZigZagBoi1: `+0x58` = WeakHashSet impl, `+0x68` = WeakPtr impl (heap addresses)
+- **Одна попытка на WebProcess** (вторая зависает)
+- Наш stage8 использовал другой trigger (после load, не во время) — поэтому "не фрилится на 14.23" может быть false negative
+
+Probe A: .then getter + style removal (основной ZigZagBoi1 подход)
+Probe B: .then getter + JS+CSS combined load
+Probe C: .loaded promise + re-entrant destruction
+Probe D: Symbol.toPrimitive on FontFace during load
+Probe E: fonts.ready + immediate destruction
+
+### Stage 18 — Crafted Image Decoder Probe
+
+13 тестов (IA-IM): crafted PNG/JPEG с испорченными заголовками, truncated data, oversized dimensions.
+Цель: decoder оставляет неинициализированные данные или heap pointers в pixel buffer.
+
+### Stage 16 — Streams API + RAB OOB
 
 12 тестов: BYOB reader, CompressionStream, DecompressionStream, TransformStream, Response, BroadcastChannel + RAB resize TOCTOU. Самое перспективное:
 - ReadableStream BYOB reader пишет в user-provided buffer — если pull callback ресайзит RAB, возможна OOB write
