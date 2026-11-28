@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S12STALE</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:14px;margin-top:10px;white-space:pre"></div>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){document.getElementById("s").textContent+=s+"\n";}
+function hexbyte(b){return ("0"+b.toString(16)).slice(-2);}
+
+function go(){
+document.getElementById("b").style.display="none";
+S("running...");
+L("=== S12STALE: Canvas stale data + structuredClone + misc info leak ===");
+
+// === SA: Canvas resize stale data ===
+L("--- SA: Canvas resize stale data ---");
+try{
+  // Fill canvas, resize larger, check new pixels
+  var c1=document.createElement("canvas");
+  c1.width=64;c1.height=64;
+  var ctx1=c1.getContext("2d");
+  ctx1.fillStyle="#FF0000";
+  ctx1.fillRect(0,0,64,64);
+
+  // Resize to larger — new area should be transparent black
+  c1.width=256;c1.height=256;
+  ctx1=c1.getContext("2d"); // re-get after resize
+  var pd=ctx1.getImageData(0,0,256,256);
+  var stale=0;
+  for(var i=0;i<pd.data.length;i+=4){
+    if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0||pd.data[i+3]!==0) stale++;
+  }
+  L("SA: resize 64->256: stale pixels="+stale+"/"+((pd.data.length/4)|0));
+
+  // Rapid resize cycle
+  for(var round=0;round<10;round++){
+    c1.width=32+round*32;
+    c1.height=32+round*32;
+    ctx1=c1.getContext("2d");
+    ctx1.fillStyle="rgb("+(round*25)+",0,0)";
+    ctx1.fillRect(0,0,c1.width,c1.height);
+  }
+  // Final resize to large
+  c1.width=512;c1.height=512;
+  ctx1=c1.getContext("2d");
+  var pd2=ctx1.getImageData(0,0,512,512);
+  var stale2=0;
+  for(var i=0;i<pd2.data.length;i+=4){
+    if(pd2.data[i]!==0||pd2.data[i+1]!==0||pd2.data[i+2]!==0||pd2.data[i+3]!==0) stale2++;
+  }
+  L("SA: rapid resize cycle->512: stale="+stale2);
+  if(stale2>0) L("SA: *** STALE DATA AFTER RESIZE ***");
+}catch(e){L("SA: "+e.message);}
+
+// === SB: ImageData constructor stale check ===
+L("--- SB: ImageData constructor ---");
+try{
+  // Create ImageData without source — should be zero-filled
+  var id1=new ImageData(256,256);
+  var nz=0;
+  for(var i=0;i<id1.data.length;i++) if(id1.data[i]!==0) nz++;
+  L("SB: new ImageData(256,256): nonzero bytes="+nz);
+
+  // Create many ImageDatas rapidly (exhaust zero-init pool?)
+  for(var i=0;i<50;i++){
+    var tmp=new ImageData(128,128);
+  }
+  // Check one more
+  var id2=new ImageData(256,256);
+  var nz2=0;
+  for(var i=0;i<id2.data.length;i++) if(id2.data[i]!==0) nz2++;
+  L("SB: after 50 allocs: nonzero="+nz2);
+  if(nz2>0) L("SB: *** UNINITIALIZED IMAGEDATA ***");
+}catch(e){L("SB: "+e.message);}
+
+// === SC: structuredClone edge cases ===
+L("--- SC: structuredClone ---");
+try{
+  // Clone with circular reference
+  var obj={a:1};obj.self=obj;
+  var cloned=structuredClone(obj);
+  L("SC: circular clone ok, a="+cloned.a+" self===cloned: "+(cloned.self===cloned));
+
+  // Clone ArrayBuffer
+  var ab=new ArrayBuffer(64);
+  var u8=new Uint8Array(ab);
+  for(var i=0;i<64;i++) u8[i]=i;
+  var ab2=structuredClone(ab);
+  var u82=new Uint8Array(ab2);
+  L("SC: AB clone: original[0]="+u8[0]+" clone[0]="+u82[0]+" same="+(ab===ab2));
+
+  // Clone with transfer
+  var ab3=new ArrayBuffer(128);
+  var u83=new Uint8Array(ab3);
+  for(var i=0;i<128;i++) u83[i]=0xAA;
+  var ab4=structuredClone(ab3,{transfer:[ab3]});
+  L("SC: transfer: original.byteLength="+ab3.byteLength+" (should be 0)");
+  L("SC: transfer: clone.byteLength="+ab4.byteLength);
+  var u84=new Uint8Array(ab4);
+  L("SC: transfer: clone[0]="+u84[0]+" clone[127]="+u84[127]);
+
+  // Clone with Proxy (might throw, but let's see)
+  try{
+    var proxy=new Proxy({x:1},{get:function(t,p){
+      L("SC: Proxy get called for: "+String(p));
+      return t[p];
+    }});
+    var pc=structuredClone(proxy);
+    L("SC: Proxy clone ok: "+JSON.stringify(pc));
+  }catch(e2){L("SC: Proxy clone err (expected): "+e2.message);}
+
+  // Clone with valueOf trap
+  try{
+    var evil={valueOf:function(){L("SC: valueOf called!");return 42;}};
+    var ec=structuredClone(evil);
+    L("SC: valueOf obj clone: "+JSON.stringify(ec));
+  }catch(e2){L("SC: valueOf clone err: "+e2.message);}
+
+  // Clone SharedArrayBuffer (should fail)
+  try{
+    var sab=new SharedArrayBuffer(64);
+    var sc=structuredClone(sab);
+    L("SC: SharedArrayBuffer clone succeeded! (unexpected)");
+  }catch(e2){L("SC: SAB clone err (expected): "+e2.message);}
+
+  // Clone resizable ArrayBuffer
+  try{
+    var rab=new ArrayBuffer(64,{maxByteLength:256});
+    var u8r=new Uint8Array(rab);
+    for(var i=0;i<64;i++) u8r[i]=0xBB;
+    // Resize during clone via valueOf trick
+    var evilObj={x:rab};
+    Object.defineProperty(evilObj,"y",{get:function(){
+      L("SC: getter fired during clone, resizing RAB");
+      rab.resize(8);
+      return "gotcha";
+    }});
+    var rc=structuredClone(evilObj);
+    L("SC: RAB clone: original.byteLength="+rab.byteLength);
+    if(rc.x){
+      var u8rc=new Uint8Array(rc.x);
+      L("SC: RAB clone.x.byteLength="+rc.x.byteLength);
+      // Check for stale data beyond resized boundary
+      var staleBytes=0;
+      for(var i=8;i<u8rc.length;i++) if(u8rc[i]!==0) staleBytes++;
+      L("SC: RAB clone stale bytes beyond 8: "+staleBytes);
+      if(staleBytes>0){
+        L("SC: *** STALE DATA IN CLONED RAB ***");
+        var hex="";
+        for(var i=0;i<Math.min(32,u8rc.length);i++) hex+=hexbyte(u8rc[i]);
+        L("SC: data: "+hex);
+      }
+    }
+  }catch(e2){L("SC: RAB clone err: "+e2.message);}
+}catch(e){L("SC: "+e.message);}
+
+// === SD: Error.stack info leak ===
+L("--- SD: Error.stack ---");
+try{
+  var e1=new Error("test");
+  L("SD: Error.stack="+e1.stack);
+
+  // TypeError
+  try{null.x;}catch(e2){L("SD: TypeError.stack="+e2.stack);}
+
+  // RangeError
+  try{new Array(-1);}catch(e2){L("SD: RangeError.stack="+e2.stack);}
+
+  // Deep recursion
+  try{
+    function recurse(){recurse();}
+    recurse();
+  }catch(e2){
+    var stack=e2.stack||"";
+    L("SD: recursion stack lines="+stack.split("\n").length);
+    // Check if any line contains hex address
+    var addrMatch=stack.match(/0x[0-9a-fA-F]{6,}/g);
+    if(addrMatch){
+      L("SD: *** ADDRESSES IN STACK: "+addrMatch.join(", ")+" ***");
+    }else{
+      L("SD: no hex addresses in stack");
+    }
+    // Log first 5 lines
+    var lines=stack.split("\n");
+    for(var i=0;i<Math.min(5,lines.length);i++) L("SD: line["+i+"]: "+lines[i]);
+  }
+}catch(e){L("SD: "+e.message);}
+
+// === SE: toString/valueOf on internal objects ===
+L("--- SE: Internal object toString ---");
+try{
+  var items=[
+    ["ArrayBuffer",new ArrayBuffer(64)],
+    ["DataView",new DataView(new ArrayBuffer(8))],
+    ["Map",new Map([[1,2]])],
+    ["Set",new Set([1,2,3])],
+    ["WeakMap",new WeakMap()],
+    ["WeakSet",new WeakSet()],
+    ["WeakRef",new WeakRef({})],
+    ["Promise",Promise.resolve(1)],
+    ["RegExp",/test/g],
+    ["Symbol",Symbol("test")]
+  ];
+  for(var i=0;i<items.length;i++){
+    var name=items[i][0],obj=items[i][1];
+    L("SE: "+name+".toString()="+String(obj));
+    // Try to get internal [[Class]] or memory info
+    var json="";
+    try{json=JSON.stringify(obj);}catch(e2){json="[circular/err]";}
+    L("SE: "+name+" JSON="+json);
+  }
+
+  // Function.toString() — might reveal memory layout
+  var fn=function testFunc(a,b){return a+b;};
+  L("SE: function.toString() len="+fn.toString().length);
+
+  // Check if any native function toString leaks addresses
+  var natives=[Array.prototype.push,Object.create,Math.random];
+  for(var i=0;i<natives.length;i++){
+    var s=Function.prototype.toString.call(natives[i]);
+    L("SE: native["+i+"]="+s);
+    if(s.match(/0x[0-9a-fA-F]{6,}/)){
+      L("SE: *** ADDRESS IN NATIVE toString ***");
+    }
+  }
+}catch(e){L("SE: "+e.message);}
+
+// === SF: Performance.now precision + timing side channel ===
+L("--- SF: Performance.now precision ---");
+try{
+  var times=[];
+  for(var i=0;i<20;i++) times.push(performance.now());
+  L("SF: first 5 timestamps:");
+  for(var i=0;i<5;i++) L("SF: t["+i+"]="+times[i]);
+
+  // Check resolution
+  var diffs=[];
+  for(var i=1;i<times.length;i++){
+    var d=times[i]-times[i-1];
+    if(d>0) diffs.push(d);
+  }
+  diffs.sort(function(a,b){return a-b;});
+  if(diffs.length>0){
+    L("SF: min delta="+diffs[0]+"ms");
+    L("SF: resolution ~"+diffs[0]+"ms");
+    if(diffs[0]<0.1) L("SF: HIGH RESOLUTION — useful for timing attacks");
+    else L("SF: low resolution ("+diffs[0]+"ms) — clamped/jittered");
+  }
+
+  // Timing: ArrayBuffer allocation sizes
+  var allocSizes=[64,256,1024,4096,16384,65536,262144,1048576];
+  for(var si=0;si<allocSizes.length;si++){
+    var t0=performance.now();
+    for(var j=0;j<100;j++) new ArrayBuffer(allocSizes[si]);
+    var t1=performance.now();
+    L("SF: alloc "+allocSizes[si]+"B x100: "+(t1-t0).toFixed(3)+"ms");
+  }
+}catch(e){L("SF: "+e.message);}
+
+// === SG: CSS computed style leak ===
+L("--- SG: CSS computed style ---");
+try{
+  var div=document.createElement("div");
+  div.style.cssText="position:absolute;width:100px;height:100px;font-size:16px;font-family:serif";
+  document.body.appendChild(div);
+  div.textContent="AAAA";
+
+  var cs=getComputedStyle(div);
+  // Check if any computed value leaks internal info
+  var props=["width","height","font-size","font-family","color","background-color",
+             "display","position","overflow","transform","opacity"];
+  for(var i=0;i<props.length;i++){
+    L("SG: "+props[i]+"="+cs.getPropertyValue(props[i]));
+  }
+
+  // Check text metrics — might vary with font rasterizer state
+  var c=document.createElement("canvas");
+  var cx=c.getContext("2d");
+  cx.font="16px serif";
+  var m=cx.measureText("AAAA");
+  L("SG: measureText width="+m.width);
+  if(m.actualBoundingBoxAscent!==undefined){
+    L("SG: ascent="+m.actualBoundingBoxAscent+" descent="+m.actualBoundingBoxDescent);
+    L("SG: left="+m.actualBoundingBoxLeft+" right="+m.actualBoundingBoxRight);
+  }
+
+  document.body.removeChild(div);
+}catch(e){L("SG: "+e.message);}
+
+// === SH: Worker + postMessage transfer stale ===
+L("--- SH: Worker transfer ---");
+try{
+  if(typeof Worker!=='undefined'){
+    // Create inline worker
+    var workerCode='onmessage=function(e){var u8=new Uint8Array(e.data);var nz=0;for(var i=0;i<u8.length;i++)if(u8[i]!==0)nz++;postMessage({len:u8.length,nz:nz,first8:Array.from(u8.slice(0,8))});}';
+    var blob=new Blob([workerCode],{type:"text/javascript"});
+    var w=new Worker(URL.createObjectURL(blob));
+
+    // Fill AB, transfer to worker, check if neutered AB retains data
+    var ab=new ArrayBuffer(1024);
+    var u8=new Uint8Array(ab);
+    for(var i=0;i<1024;i++) u8[i]=0xCC;
+
+    w.onmessage=function(e){
+      L("SH: worker received: len="+e.data.len+" nz="+e.data.nz+" first8="+JSON.stringify(e.data.first8));
+      L("SH: original AB after transfer: byteLength="+ab.byteLength);
+
+      // Try to read transferred-away buffer
+      try{
+        var u8b=new Uint8Array(ab);
+        L("SH: original view len="+u8b.length);
+      }catch(e2){
+        L("SH: original view err: "+e2.message);
+      }
+
+      // Now allocate new AB in same size class — might get same backing memory
+      var ab2=new ArrayBuffer(1024);
+      var u82=new Uint8Array(ab2);
+      var stale=0;
+      for(var i=0;i<1024;i++) if(u82[i]!==0) stale++;
+      L("SH: new AB(1024) after transfer: stale bytes="+stale);
+      if(stale>0) L("SH: *** STALE DATA IN REUSED MEMORY ***");
+
+      w.terminate();
+      L("=== S12STALE DONE ===");
+      S("DONE");
+      try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s12stale"}');}catch(e3){}
+    };
+
+    w.onerror=function(e){
+      L("SH: worker error: "+e.message);
+      L("=== S12STALE DONE ===");
+      S("DONE");
+      try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s12stale"}');}catch(e3){}
+    };
+
+    w.postMessage(ab,[ab]);
+    L("SH: transferred AB to worker, original.byteLength="+ab.byteLength);
+  }else{
+    L("SH: Worker not available");
+    L("=== S12STALE DONE ===");
+    S("DONE");
+  }
+}catch(e){
+  L("SH: "+e.message);
+  L("=== S12STALE DONE ===");
+  S("DONE");
+}
+}
+</script>
+</body>
+</html>

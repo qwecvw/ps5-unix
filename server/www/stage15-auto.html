@@ -1,0 +1,1352 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S15AUTO</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:12px;margin-top:10px;white-space:pre;max-height:90vh;overflow-y:auto"></div>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){var d=document.getElementById("s");d.textContent+=s+"\n";d.scrollTop=d.scrollHeight;}
+function hexbyte(b){return ("0"+b.toString(16)).slice(-2);}
+var BB=new ArrayBuffer(8),FF=new Float64Array(BB),UU=new Uint8Array(BB);
+function f2hex(f){FF[0]=f;var h="";for(var i=7;i>=0;i--)h+=("0"+UU[i].toString(16)).slice(-2);return "0x"+h;}
+
+var tests=[];
+var ti=0;
+var nextCalled=false;
+var watchdog=null;
+function next(){
+  if(nextCalled)return; // prevent double-call
+  nextCalled=true;
+  if(watchdog){clearTimeout(watchdog);watchdog=null;}
+  if(ti<tests.length){
+    var t=tests[ti++];
+    S("["+ti+"/"+tests.length+"] "+t.name);
+    nextCalled=false;
+    watchdog=setTimeout(function(){
+      if(!nextCalled){L(t.name+": WATCHDOG 10s timeout");next();}
+    },10000);
+    try{t.fn();}catch(e){L(t.name+": UNCAUGHT: "+e.message);next();}
+  }else{
+    S("ALL DONE");
+    L("=== S15AUTO ALL DONE ===");
+    try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s15auto"}');}catch(e){}
+  }
+}
+
+function go(){
+document.getElementById("b").style.display="none";
+S("running "+tests.length+" tests...");
+L("=== S15AUTO: comprehensive overnight probe ===");
+next();
+}
+
+// ====== T01: Canvas createPattern with freed source ======
+tests.push({name:"T01-pattern-freed", fn:function(){
+  L("--- T01: createPattern freed source ---");
+  var src=document.createElement("canvas");
+  src.width=64;src.height=64;
+  var sctx=src.getContext("2d");
+  sctx.fillStyle="#FF0000";
+  sctx.fillRect(0,0,64,64);
+
+  var dst=document.createElement("canvas");
+  dst.width=256;dst.height=256;
+  var dctx=dst.getContext("2d");
+  var pat=dctx.createPattern(src,"repeat");
+  dctx.fillStyle=pat;
+
+  // Free source texture
+  src.width=0;src.height=0;
+  // Heavy alloc to reuse GPU memory
+  for(var i=0;i<50;i++){
+    var tmp=document.createElement("canvas");
+    tmp.width=64;tmp.height=64;
+    var tc=tmp.getContext("2d");
+    tc.fillStyle="rgb("+i+","+(i*5)+",128)";
+    tc.fillRect(0,0,64,64);
+    tc.getImageData(0,0,1,1);
+    tmp.width=0;tmp.height=0;
+  }
+
+  try{
+    dctx.fillRect(0,0,256,256);
+    var pd=dctx.getImageData(0,0,256,256);
+    var red=0,other=0,zero=0;
+    for(var i=0;i<pd.data.length;i+=4){
+      if(pd.data[i]===255&&pd.data[i+1]===0&&pd.data[i+2]===0) red++;
+      else if(pd.data[i]===0&&pd.data[i+1]===0&&pd.data[i+2]===0&&pd.data[i+3]===0) zero++;
+      else other++;
+    }
+    L("T01: red="+red+" zero="+zero+" other="+other);
+    if(other>0){
+      L("T01: *** NON-RED NON-ZERO PIXELS ***");
+      for(var i=0;i<pd.data.length;i+=4){
+        if(pd.data[i]!==255||pd.data[i+1]!==0||pd.data[i+2]!==0){
+          if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0||pd.data[i+3]!==0){
+            L("T01: px["+(i/4)+"]=rgba("+pd.data[i]+","+pd.data[i+1]+","+pd.data[i+2]+","+pd.data[i+3]+")");
+            break;
+          }
+        }
+      }
+    }
+  }catch(e){L("T01: fillRect err: "+e.message);}
+  next();
+}});
+
+// ====== T02: Canvas drawImage self + compositing ======
+tests.push({name:"T02-self-draw", fn:function(){
+  L("--- T02: canvas self-draw compositing ---");
+  var c=document.createElement("canvas");
+  c.width=128;c.height=128;
+  var ctx=c.getContext("2d");
+  ctx.fillStyle="blue";
+  ctx.fillRect(0,0,128,128);
+
+  var modes=["source-over","source-in","source-out","source-atop",
+    "destination-over","destination-in","destination-out","destination-atop",
+    "lighter","copy","xor","multiply","screen","overlay","darken","lighten"];
+
+  for(var mi=0;mi<modes.length;mi++){
+    try{
+      ctx.globalCompositeOperation=modes[mi];
+      ctx.drawImage(c,1,1); // draw self offset by 1px
+      // Check corner pixel (should be affected by compositing)
+      var pd=ctx.getImageData(127,127,1,1);
+      if(pd.data[0]!==0||pd.data[1]!==0||(pd.data[2]!==255&&pd.data[2]!==0)){
+        L("T02: mode="+modes[mi]+" corner=rgba("+pd.data[0]+","+pd.data[1]+","+pd.data[2]+","+pd.data[3]+")");
+      }
+    }catch(e){}
+  }
+  L("T02: done, all modes tested");
+  next();
+}});
+
+// ====== T03: SVG filter → canvas readback ======
+tests.push({name:"T03-svg-filter", fn:function(){
+  L("--- T03: SVG filter to canvas ---");
+  var filters=["blur(2px)","brightness(2)","contrast(2)","grayscale(1)",
+    "hue-rotate(90deg)","invert(1)","opacity(0.5)","saturate(2)","sepia(1)"];
+
+  // Test each SVG filter type
+  var svgFilters=[
+    '<filter id="f1"><feGaussianBlur stdDeviation="3"/></filter>',
+    '<filter id="f2"><feColorMatrix type="saturate" values="3"/></filter>',
+    '<filter id="f3"><feConvolveMatrix kernelMatrix="0 -1 0 -1 5 -1 0 -1 0" order="3"/></filter>',
+    '<filter id="f4"><feDisplacementMap scale="10"/></filter>',
+    '<filter id="f5"><feTurbulence type="turbulence" baseFrequency="0.05" numOctaves="2"/></filter>',
+    '<filter id="f6"><feFlood flood-color="red"/></filter>',
+    '<filter id="f7"><feMorphology operator="dilate" radius="2"/></filter>'
+  ];
+
+  var loaded=0, total=svgFilters.length;
+
+  for(var fi=0;fi<svgFilters.length;fi++){
+    (function(idx,filterDef){
+      var filterName="f"+(idx+1);
+      var svg='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'+
+        '<defs>'+filterDef+'</defs>'+
+        '<rect width="64" height="64" fill="red" filter="url(#'+filterName+')"/></svg>';
+      var blob=new Blob([svg],{type:"image/svg+xml"});
+      var url=URL.createObjectURL(blob);
+      var img=new Image();
+      img.onload=function(){
+        try{
+          var c=document.createElement("canvas");
+          c.width=64;c.height=64;
+          var ctx=c.getContext("2d");
+          ctx.drawImage(img,0,0);
+          var pd=ctx.getImageData(0,0,64,64);
+          var nz=0,sample="";
+          for(var i=0;i<pd.data.length;i+=4){
+            if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0||pd.data[i+3]!==0) nz++;
+          }
+          for(var i=0;i<Math.min(5,pd.data.length/4);i++){
+            var off=i*4;
+            sample+="("+pd.data[off]+","+pd.data[off+1]+","+pd.data[off+2]+","+pd.data[off+3]+") ";
+          }
+          L("T03: filter"+idx+": nz="+nz+" sample="+sample.trim());
+        }catch(e){L("T03: filter"+idx+" draw err: "+e.message);}
+        URL.revokeObjectURL(url);
+        loaded++;
+        if(loaded>=total) next();
+      };
+      img.onerror=function(){
+        L("T03: filter"+idx+" load err");
+        URL.revokeObjectURL(url);
+        loaded++;
+        if(loaded>=total) next();
+      };
+      img.src=url;
+    })(fi,svgFilters[fi]);
+  }
+  // Fallback if images don't load
+  setTimeout(function(){if(loaded<total){L("T03: timeout, loaded="+loaded+"/"+total);loaded=total;next();}},5000);
+}});
+
+// ====== T04: SVG foreignObject + use + animate ======
+tests.push({name:"T04-svg-complex", fn:function(){
+  L("--- T04: complex SVG ---");
+
+  // foreignObject
+  var svg1='<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64">'+
+    '<foreignObject width="64" height="64">'+
+    '<body xmlns="http://www.w3.org/1999/xhtml"><div style="color:red;font-size:10px">TEST</div></body>'+
+    '</foreignObject></svg>';
+  var b1=new Blob([svg1],{type:"image/svg+xml"});
+  var u1=URL.createObjectURL(b1);
+  var img1=new Image();
+  img1.onload=function(){
+    try{
+      var c=document.createElement("canvas");
+      c.width=64;c.height=64;
+      var ctx=c.getContext("2d");
+      ctx.drawImage(img1,0,0);
+      var pd=ctx.getImageData(0,0,64,64);
+      var nz=0;
+      for(var i=0;i<pd.data.length;i+=4)
+        if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0||pd.data[i+3]!==0) nz++;
+      L("T04: foreignObject nz pixels="+nz);
+    }catch(e){L("T04: foreignObject tainted: "+e.message);}
+    URL.revokeObjectURL(u1);
+
+    // SVG use with external ref
+    var svg2='<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64">'+
+      '<defs><rect id="r" width="32" height="32" fill="green"/></defs>'+
+      '<use xlink:href="#r" x="0" y="0"/><use xlink:href="#r" x="32" y="32"/></svg>';
+    var b2=new Blob([svg2],{type:"image/svg+xml"});
+    var u2=URL.createObjectURL(b2);
+    var img2=new Image();
+    img2.onload=function(){
+      try{
+        var c2=document.createElement("canvas");
+        c2.width=64;c2.height=64;
+        var ctx2=c2.getContext("2d");
+        ctx2.drawImage(img2,0,0);
+        var pd2=ctx2.getImageData(0,0,64,64);
+        var green=0;
+        for(var i=0;i<pd2.data.length;i+=4)
+          if(pd2.data[i+1]===128||pd2.data[i+1]===0x80) green++;
+        L("T04: use element green pixels="+green);
+      }catch(e){L("T04: use tainted: "+e.message);}
+      URL.revokeObjectURL(u2);
+      next();
+    };
+    img2.onerror=function(){L("T04: use err");URL.revokeObjectURL(u2);next();};
+    img2.src=u2;
+  };
+  img1.onerror=function(){L("T04: foreignObject err");URL.revokeObjectURL(u1);next();};
+  img1.src=u1;
+}});
+
+// ====== T05: createImageBitmap from crafted PNG Blob ======
+tests.push({name:"T05-imageBitmap-blob", fn:function(){
+  L("--- T05: createImageBitmap from Blob ---");
+
+  // Minimal valid 1x1 red PNG
+  var pngBytes=[
+    0x89,0x50,0x4E,0x47,0x0D,0x0A,0x1A,0x0A, // PNG signature
+    0x00,0x00,0x00,0x0D,0x49,0x48,0x44,0x52, // IHDR chunk
+    0x00,0x00,0x00,0x01,0x00,0x00,0x00,0x01,0x08,0x02,0x00,0x00,0x00,0x90,0x77,0x53,0xDE,
+    0x00,0x00,0x00,0x0C,0x49,0x44,0x41,0x54, // IDAT chunk
+    0x08,0xD7,0x63,0xF8,0xCF,0xC0,0x00,0x00,0x00,0x03,0x00,0x01,0x36,0x28,0x19,0xC4,
+    0x00,0x00,0x00,0x00,0x49,0x45,0x4E,0x44,0xAE,0x42,0x60,0x82 // IEND
+  ];
+  var pngBuf=new Uint8Array(pngBytes);
+  var pngBlob=new Blob([pngBuf],{type:"image/png"});
+
+  createImageBitmap(pngBlob).then(function(bmp){
+    L("T05: bitmap from Blob: "+bmp.width+"x"+bmp.height);
+    var c=document.createElement("canvas");
+    c.width=bmp.width;c.height=bmp.height;
+    var ctx=c.getContext("2d");
+    ctx.drawImage(bmp,0,0);
+    var pd=ctx.getImageData(0,0,bmp.width,bmp.height);
+    L("T05: pixel=rgba("+pd.data[0]+","+pd.data[1]+","+pd.data[2]+","+pd.data[3]+")");
+
+    // Now try with resizeWidth/Height options
+    createImageBitmap(pngBlob,{resizeWidth:256,resizeHeight:256}).then(function(bmp2){
+      L("T05: resized bitmap: "+bmp2.width+"x"+bmp2.height);
+      var c2=document.createElement("canvas");
+      c2.width=256;c2.height=256;
+      var ctx2=c2.getContext("2d");
+      ctx2.drawImage(bmp2,0,0);
+      var pd2=ctx2.getImageData(0,0,256,256);
+      var nz=0;
+      for(var i=0;i<pd2.data.length;i+=4)
+        if(pd2.data[i]!==pd2.data[0]||pd2.data[i+1]!==pd2.data[1])nz++;
+      L("T05: variant pixels="+nz+" (expected 0 for solid fill)");
+      next();
+    }).catch(function(e){L("T05: resize err: "+e.message);next();});
+  }).catch(function(e){L("T05: bitmap err: "+e.message);next();});
+}});
+
+// ====== T06: Performance / Resource Timing ======
+tests.push({name:"T06-perf-timing", fn:function(){
+  L("--- T06: performance timing ---");
+  try{
+    if(performance.getEntries){
+      var entries=performance.getEntries();
+      L("T06: getEntries count="+entries.length);
+      for(var i=0;i<Math.min(5,entries.length);i++){
+        var e=entries[i];
+        L("T06: ["+i+"] name="+e.name+" type="+e.entryType+" dur="+e.duration);
+      }
+    }else{L("T06: getEntries not available");}
+
+    if(performance.getEntriesByType){
+      var res=performance.getEntriesByType("resource");
+      L("T06: resource entries="+res.length);
+      if(res.length>0){
+        var r=res[0];
+        L("T06: res[0] name="+r.name);
+        L("T06: res[0] start="+r.startTime+" dur="+r.duration);
+        L("T06: res[0] transferSize="+r.transferSize);
+        L("T06: res[0] decodedBodySize="+r.decodedBodySize);
+        // Check if we get server timing
+        if(r.serverTiming) L("T06: serverTiming="+JSON.stringify(r.serverTiming));
+      }
+    }
+
+    if(performance.timing){
+      var t=performance.timing;
+      L("T06: navigationStart="+t.navigationStart);
+      L("T06: domLoading="+t.domLoading);
+      L("T06: domComplete="+t.domComplete);
+    }
+
+    // PerformanceObserver
+    if(typeof PerformanceObserver!=='undefined'){
+      L("T06: PerformanceObserver exists");
+      var types=PerformanceObserver.supportedEntryTypes;
+      if(types) L("T06: supported types="+types.join(","));
+    }else{L("T06: PerformanceObserver not available");}
+
+    // Check performance.measureUserAgentSpecificMemory
+    if(performance.measureUserAgentSpecificMemory){
+      L("T06: measureUserAgentSpecificMemory EXISTS");
+      performance.measureUserAgentSpecificMemory().then(function(r){
+        L("T06: memory bytes="+r.bytes);
+        if(r.breakdown){
+          for(var i=0;i<r.breakdown.length;i++){
+            L("T06: breakdown["+i+"]="+r.breakdown[i].bytes+" "+JSON.stringify(r.breakdown[i].types));
+          }
+        }
+        next();
+      }).catch(function(e){L("T06: memory err: "+e.message);next();});
+    }else{
+      L("T06: measureUserAgentSpecificMemory not available");
+      // Check performance.memory (non-standard)
+      if(performance.memory){
+        L("T06: memory.jsHeapSizeLimit="+performance.memory.jsHeapSizeLimit);
+        L("T06: memory.totalJSHeapSize="+performance.memory.totalJSHeapSize);
+        L("T06: memory.usedJSHeapSize="+performance.memory.usedJSHeapSize);
+      }else{L("T06: performance.memory not available");}
+      next();
+    }
+  }catch(e){L("T06: "+e.message);next();}
+}});
+
+// ====== T07: Navigator/Screen info dump ======
+tests.push({name:"T07-env-info", fn:function(){
+  L("--- T07: environment info ---");
+  try{
+    L("T07: userAgent="+navigator.userAgent);
+    L("T07: platform="+navigator.platform);
+    L("T07: vendor="+navigator.vendor);
+    L("T07: language="+navigator.language);
+    L("T07: languages="+JSON.stringify(navigator.languages));
+    L("T07: hardwareConcurrency="+navigator.hardwareConcurrency);
+    L("T07: deviceMemory="+navigator.deviceMemory);
+    L("T07: maxTouchPoints="+navigator.maxTouchPoints);
+    L("T07: cookieEnabled="+navigator.cookieEnabled);
+    L("T07: doNotTrack="+navigator.doNotTrack);
+    L("T07: connection="+navigator.connection);
+    if(navigator.connection){
+      L("T07: conn.type="+navigator.connection.type);
+      L("T07: conn.downlink="+navigator.connection.downlink);
+      L("T07: conn.rtt="+navigator.connection.rtt);
+    }
+    L("T07: screen.width="+screen.width);
+    L("T07: screen.height="+screen.height);
+    L("T07: screen.colorDepth="+screen.colorDepth);
+    L("T07: screen.pixelDepth="+screen.pixelDepth);
+    L("T07: devicePixelRatio="+window.devicePixelRatio);
+    L("T07: innerWidth="+window.innerWidth);
+    L("T07: innerHeight="+window.innerHeight);
+
+    // WebKit specific
+    L("T07: webkitURL="+(typeof webkitURL));
+    L("T07: webkitRequestAnimationFrame="+(typeof webkitRequestAnimationFrame));
+    L("T07: WebKitCSSMatrix="+(typeof WebKitCSSMatrix));
+    L("T07: webkitAudioContext="+(typeof webkitAudioContext));
+    L("T07: webkitSpeechRecognition="+(typeof webkitSpeechRecognition));
+    L("T07: WebKitMutationObserver="+(typeof WebKitMutationObserver));
+
+    // Service Worker
+    L("T07: serviceWorker="+(navigator.serviceWorker?"yes":"no"));
+    // Push
+    L("T07: PushManager="+(typeof PushManager));
+    // Notifications
+    L("T07: Notification="+(typeof Notification));
+    // Gamepad
+    L("T07: getGamepads="+(navigator.getGamepads?"yes":"no"));
+    // Battery
+    L("T07: getBattery="+(navigator.getBattery?"yes":"no"));
+    // Bluetooth
+    L("T07: bluetooth="+(navigator.bluetooth?"yes":"no"));
+    // USB
+    L("T07: usb="+(navigator.usb?"yes":"no"));
+    // Serial
+    L("T07: serial="+(navigator.serial?"yes":"no"));
+    // Clipboard
+    L("T07: clipboard="+(navigator.clipboard?"yes":"no"));
+    // Credentials
+    L("T07: credentials="+(navigator.credentials?"yes":"no"));
+    // Locks
+    L("T07: locks="+(navigator.locks?"yes":"no"));
+    // Storage
+    L("T07: storage="+(navigator.storage?"yes":"no"));
+    // MediaDevices
+    L("T07: mediaDevices="+(navigator.mediaDevices?"yes":"no"));
+    // Permissions
+    L("T07: permissions="+(navigator.permissions?"yes":"no"));
+    // Presentation
+    L("T07: presentation="+(navigator.presentation?"yes":"no"));
+    // WakeLock
+    L("T07: wakeLock="+(navigator.wakeLock?"yes":"no"));
+    // XR
+    L("T07: xr="+(navigator.xr?"yes":"no"));
+  }catch(e){L("T07: "+e.message);}
+  next();
+}});
+
+// ====== T08: JSON.parse reviver TOCTOU ======
+tests.push({name:"T08-json-reviver", fn:function(){
+  L("--- T08: JSON.parse reviver ---");
+  try{
+    // Large JSON array — reviver modifies while parsing
+    var arr=[];
+    for(var i=0;i<64;i++) arr.push(i);
+    var json=JSON.stringify({data:arr,extra:"padding"});
+
+    var reviverCount=0;
+    var result=JSON.parse(json, function(key, value){
+      reviverCount++;
+      if(key==="0"){
+        // Modify the parsed object during revival
+        this.data=null;
+        this.extra="replaced";
+      }
+      return value;
+    });
+    L("T08: reviver calls="+reviverCount);
+    L("T08: result.data="+(result.data===null?"null":typeof result.data));
+    L("T08: result.extra="+result.extra);
+
+    // Test with nested objects
+    var nested='{"a":{"b":{"c":{"d":1}}}}';
+    var depth=0;
+    var nr=JSON.parse(nested, function(key,val){
+      depth++;
+      if(typeof val==="object"&&val!==null){
+        // Add property during revive
+        val.injected=depth;
+      }
+      return val;
+    });
+    L("T08: nested depth="+depth+" injected="+JSON.stringify(nr));
+  }catch(e){L("T08: "+e.message);}
+  next();
+}});
+
+// ====== T09: putImageData alpha=0 roundtrip ======
+tests.push({name:"T09-alpha-roundtrip", fn:function(){
+  L("--- T09: alpha=0 putImageData roundtrip ---");
+  try{
+    var c=document.createElement("canvas");
+    c.width=64;c.height=64;
+    var ctx=c.getContext("2d");
+
+    // Fill with specific RGB but alpha=0
+    var id=ctx.createImageData(64,64);
+    for(var i=0;i<id.data.length;i+=4){
+      id.data[i]=0xDE;   // R
+      id.data[i+1]=0xAD; // G
+      id.data[i+2]=0xBE; // B
+      id.data[i+3]=0;    // A=0 (fully transparent)
+    }
+    ctx.putImageData(id,0,0);
+
+    // Read back
+    var pd=ctx.getImageData(0,0,64,64);
+    var preserved=0,zeroed=0,other=0;
+    for(var i=0;i<pd.data.length;i+=4){
+      if(pd.data[i]===0xDE&&pd.data[i+1]===0xAD&&pd.data[i+2]===0xBE) preserved++;
+      else if(pd.data[i]===0&&pd.data[i+1]===0&&pd.data[i+2]===0) zeroed++;
+      else other++;
+    }
+    L("T09: preserved="+preserved+" zeroed="+zeroed+" other="+other);
+    if(other>0){
+      L("T09: *** UNEXPECTED PIXEL DATA AT ALPHA=0 ***");
+      for(var i=0;i<pd.data.length;i+=4){
+        if(pd.data[i]!==0xDE||pd.data[i+1]!==0xAD||pd.data[i+2]!==0xBE){
+          if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0){
+            L("T09: px["+(i/4)+"]=rgba("+pd.data[i]+","+pd.data[i+1]+","+pd.data[i+2]+","+pd.data[i+3]+")");
+            break;
+          }
+        }
+      }
+    }
+
+    // Test: draw on top with alpha blending, then read
+    ctx.globalAlpha=0.5;
+    ctx.fillStyle="rgb(1,2,3)";
+    ctx.fillRect(0,0,64,64);
+    var pd2=ctx.getImageData(0,0,64,64);
+    L("T09: after blend: px[0]=rgba("+pd2.data[0]+","+pd2.data[1]+","+pd2.data[2]+","+pd2.data[3]+")");
+  }catch(e){L("T09: "+e.message);}
+  next();
+}});
+
+// ====== T10: WeakRef + FinalizationRegistry ======
+tests.push({name:"T10-weakref-gc", fn:function(){
+  L("--- T10: WeakRef + FinalizationRegistry ---");
+  try{
+    if(typeof FinalizationRegistry==='undefined'){
+      L("T10: FinalizationRegistry not available");
+      next();return;
+    }
+    var collected=[];
+    var fr=new FinalizationRegistry(function(val){
+      collected.push(val);
+      L("T10: GC collected: "+val);
+    });
+
+    // Create objects, register, let go
+    for(var i=0;i<20;i++){
+      var obj={idx:i, data:new ArrayBuffer(1024)};
+      fr.register(obj, "obj"+i);
+    }
+    // obj goes out of scope here
+
+    // Force GC
+    for(var r=0;r<10;r++){
+      for(var i=0;i<1000;i++) new ArrayBuffer(4096);
+    }
+
+    // Check after delay
+    setTimeout(function(){
+      L("T10: collected after GC pressure: "+collected.length);
+      for(var i=0;i<collected.length;i++) L("T10: collected["+i+"]="+collected[i]);
+
+      // WeakRef deref
+      var target={x:42};
+      var wr=new WeakRef(target);
+      L("T10: WeakRef deref="+JSON.stringify(wr.deref()));
+      target=null;
+      for(var i=0;i<5000;i++) new ArrayBuffer(4096);
+      var d=wr.deref();
+      L("T10: after GC: deref="+(d?JSON.stringify(d):"undefined/null"));
+      next();
+    },500);
+  }catch(e){L("T10: "+e.message);next();}
+}});
+
+// ====== T11: adoptedStyleSheets manipulation ======
+tests.push({name:"T11-stylesheets", fn:function(){
+  L("--- T11: adoptedStyleSheets ---");
+  try{
+    if(!document.adoptedStyleSheets){
+      L("T11: adoptedStyleSheets not supported (as array)");
+      // Try the method
+      if(typeof CSSStyleSheet==='undefined'){
+        L("T11: CSSStyleSheet not available");
+        next();return;
+      }
+    }
+
+    var sheet=new CSSStyleSheet();
+    sheet.replaceSync("body{--test:1}");
+    L("T11: CSSStyleSheet created, rules="+sheet.cssRules.length);
+
+    // Add many rules rapidly
+    for(var i=0;i<100;i++){
+      sheet.insertRule(".cls"+i+"{color:rgb("+i+",0,0)}", sheet.cssRules.length);
+    }
+    L("T11: 100 rules added, total="+sheet.cssRules.length);
+
+    // Delete all rapidly
+    while(sheet.cssRules.length>0) sheet.deleteRule(0);
+    L("T11: all deleted, rules="+sheet.cssRules.length);
+
+    // Try replace (async)
+    sheet.replace("body{--async:1}").then(function(){
+      L("T11: async replace done");
+      L("T11: rules after replace="+sheet.cssRules.length);
+
+      // Adopt into document
+      try{
+        document.adoptedStyleSheets=[sheet];
+        L("T11: adopted, length="+document.adoptedStyleSheets.length);
+        // Read computed style
+        var cs=getComputedStyle(document.body);
+        L("T11: --test="+cs.getPropertyValue("--test"));
+        L("T11: --async="+cs.getPropertyValue("--async"));
+        document.adoptedStyleSheets=[];
+      }catch(e2){L("T11: adopt err: "+e2.message);}
+      next();
+    }).catch(function(e){L("T11: replace err: "+e.message);next();});
+  }catch(e){L("T11: "+e.message);next();}
+}});
+
+// ====== T12: Prototype pollution on internal ops ======
+tests.push({name:"T12-proto-pollution", fn:function(){
+  L("--- T12: prototype pollution ---");
+  try{
+    // Save originals
+    var origToString=Object.prototype.toString;
+    var origValueOf=Object.prototype.valueOf;
+
+    // Test 1: Override Symbol.toPrimitive on AB prototype
+    var origSTP=ArrayBuffer.prototype[Symbol.toPrimitive];
+    var stpCalls=0;
+    ArrayBuffer.prototype[Symbol.toPrimitive]=function(hint){
+      stpCalls++;
+      return 0;
+    };
+
+    // Operations that might internally ToPrimitive an ArrayBuffer
+    try{
+      var ab=new ArrayBuffer(64);
+      var val=""+ab;
+      L("T12: AB toPrimitive calls="+stpCalls+" val="+val);
+    }catch(e){L("T12: AB STP err: "+e.message);}
+
+    if(origSTP) ArrayBuffer.prototype[Symbol.toPrimitive]=origSTP;
+    else delete ArrayBuffer.prototype[Symbol.toPrimitive];
+
+    // Test 2: Override Symbol.iterator on TypedArray
+    var origIter=Uint8Array.prototype[Symbol.iterator];
+    var iterCalls=0;
+    Uint8Array.prototype[Symbol.iterator]=function(){
+      iterCalls++;
+      var self=this;
+      var i=0;
+      return {
+        next:function(){
+          if(i<self.length) return {value:self[i++],done:false};
+          return {done:true};
+        }
+      };
+    };
+
+    var ta=new Uint8Array([1,2,3,4]);
+    var arr=Array.from(ta);
+    L("T12: custom iterator calls="+iterCalls+" arr="+JSON.stringify(arr));
+
+    // Does structuredClone use Symbol.iterator?
+    iterCalls=0;
+    try{
+      var cloned=structuredClone(ta);
+      L("T12: structuredClone iterator calls="+iterCalls);
+      L("T12: clone type="+Object.prototype.toString.call(cloned)+" len="+cloned.length);
+    }catch(e){L("T12: clone err: "+e.message);}
+
+    Uint8Array.prototype[Symbol.iterator]=origIter;
+
+    // Test 3: Override getter on TypedArray length
+    var origLenDesc=Object.getOwnPropertyDescriptor(Uint8Array.prototype.__proto__,'length');
+    if(origLenDesc){
+      var lenCalls=0;
+      try{
+        Object.defineProperty(Uint8Array.prototype.__proto__,'length',{
+          get:function(){
+            lenCalls++;
+            if(lenCalls===1) return 999999; // lie about length
+            return origLenDesc.get.call(this);
+          },
+          configurable:true
+        });
+
+        var ta2=new Uint8Array(new ArrayBuffer(8));
+        L("T12: ta2.length with override="+ta2.length+" calls="+lenCalls);
+
+        // Reset
+        Object.defineProperty(Uint8Array.prototype.__proto__,'length',origLenDesc);
+      }catch(e){
+        L("T12: length override err: "+e.message);
+        try{Object.defineProperty(Uint8Array.prototype.__proto__,'length',origLenDesc);}catch(e2){}
+      }
+    }else{
+      L("T12: cannot get length descriptor");
+    }
+  }catch(e){L("T12: "+e.message);}
+  next();
+}});
+
+// ====== T13: Canvas text rendering complex Unicode ======
+tests.push({name:"T13-canvas-text", fn:function(){
+  L("--- T13: canvas text Unicode ---");
+  try{
+    var c=document.createElement("canvas");
+    c.width=512;c.height=64;
+    var ctx=c.getContext("2d");
+
+    var texts=[
+      "À́̂̃̄̅̆̇̈̉̊̋̌̍̎̏", // A + 16 combining
+      "😀😁😂😃", // emoji
+      "‮ABC‬", // RTL override
+      "﻿".repeat(100), // BOM spam
+      "\u0000".repeat(50), // null bytes
+      "A".repeat(10000), // very long
+      "\uD800", // lone surrogate
+      "􏿿" // max surrogate pair
+    ];
+
+    for(var i=0;i<texts.length;i++){
+      ctx.clearRect(0,0,512,64);
+      ctx.font="16px serif";
+      try{
+        ctx.fillStyle="white";
+        ctx.fillText(texts[i],0,32);
+        var m=ctx.measureText(texts[i]);
+        L("T13: text["+i+"] width="+m.width+" len="+texts[i].length);
+      }catch(e){L("T13: text["+i+"] err: "+e.message);}
+    }
+
+    // Check for stale pixels after text clear
+    ctx.clearRect(0,0,512,64);
+    var pd=ctx.getImageData(0,0,512,64);
+    var nz=0;
+    for(var i=0;i<pd.data.length;i+=4)
+      if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0||pd.data[i+3]!==0) nz++;
+    L("T13: stale after clear="+nz);
+  }catch(e){L("T13: "+e.message);}
+  next();
+}});
+
+// ====== T14: Canvas toDataURL / toBlob ======
+tests.push({name:"T14-canvas-export", fn:function(){
+  L("--- T14: canvas export ---");
+  try{
+    var c=document.createElement("canvas");
+    c.width=64;c.height=64;
+    var ctx=c.getContext("2d");
+    ctx.fillStyle="red";
+    ctx.fillRect(0,0,64,64);
+
+    // toDataURL various formats
+    var formats=["image/png","image/jpeg","image/webp","image/bmp","image/gif"];
+    for(var i=0;i<formats.length;i++){
+      try{
+        var url=c.toDataURL(formats[i],1.0);
+        var header=url.substring(0,30);
+        L("T14: "+formats[i]+" = "+header+"... len="+url.length);
+      }catch(e){L("T14: "+formats[i]+" err: "+e.message);}
+    }
+
+    // toBlob
+    if(c.toBlob){
+      var t14done=false;
+      c.toBlob(function(blob){
+        if(t14done)return;t14done=true;
+        L("T14: toBlob size="+blob.size+" type="+blob.type);
+        next();
+      },"image/png");
+      setTimeout(function(){if(!t14done){t14done=true;L("T14: toBlob timeout");next();}},3000);
+    }else{
+      L("T14: toBlob not available");
+      next();
+    }
+  }catch(e){L("T14: "+e.message);next();}
+}});
+
+// ====== T15: Structured clone deep objects ======
+tests.push({name:"T15-clone-deep", fn:function(){
+  L("--- T15: structuredClone deep/edge ---");
+  try{
+    // Clone with many nested levels
+    var deep={};
+    var curr=deep;
+    for(var i=0;i<100;i++){
+      curr.child={level:i};
+      curr=curr.child;
+    }
+    try{
+      var cd=structuredClone(deep);
+      var d=0;curr=cd;
+      while(curr.child){d++;curr=curr.child;}
+      L("T15: deep clone depth="+d);
+    }catch(e){L("T15: deep clone err: "+e.message);}
+
+    // Clone Map/Set
+    var m=new Map();
+    m.set("key1",new ArrayBuffer(64));
+    m.set("key2",[1,2,3]);
+    var cm=structuredClone(m);
+    L("T15: Map clone size="+cm.size+" key1.byteLength="+cm.get("key1").byteLength);
+
+    var s=new Set([1,"two",{three:3}]);
+    var cs=structuredClone(s);
+    L("T15: Set clone size="+cs.size);
+
+    // Clone Date
+    var d=new Date();
+    var cd2=structuredClone(d);
+    L("T15: Date clone: orig="+d.getTime()+" clone="+cd2.getTime()+" match="+(d.getTime()===cd2.getTime()));
+
+    // Clone RegExp
+    var re=/test/gi;
+    var cre=structuredClone(re);
+    L("T15: RegExp clone: source="+cre.source+" flags="+cre.flags);
+
+    // Clone Error
+    try{
+      var err=new Error("test error");
+      var cerr=structuredClone(err);
+      L("T15: Error clone: message="+cerr.message+" stack="+(cerr.stack?cerr.stack.substring(0,50):"none"));
+    }catch(e){L("T15: Error clone err: "+e.message);}
+
+    // Clone ImageData
+    try{
+      var id=new ImageData(4,4);
+      for(var i=0;i<id.data.length;i++) id.data[i]=i;
+      var cid=structuredClone(id);
+      L("T15: ImageData clone: "+cid.width+"x"+cid.height+" data[0]="+cid.data[0]+" data[63]="+cid.data[63]);
+    }catch(e){L("T15: ImageData clone err: "+e.message);}
+
+    // Clone with many ABs
+    var obj={buffers:[]};
+    for(var i=0;i<50;i++){
+      var ab=new ArrayBuffer(64);
+      var u=new Uint8Array(ab);
+      for(var j=0;j<64;j++) u[j]=i;
+      obj.buffers.push(ab);
+    }
+    var cobj=structuredClone(obj);
+    L("T15: 50 AB clone: count="+cobj.buffers.length+" [0][0]="+new Uint8Array(cobj.buffers[0])[0]+" [49][0]="+new Uint8Array(cobj.buffers[49])[0]);
+  }catch(e){L("T15: "+e.message);}
+  next();
+}});
+
+// ====== T16: Canvas gradient edge cases ======
+tests.push({name:"T16-gradient-edge", fn:function(){
+  L("--- T16: gradient edge cases ---");
+  try{
+    var c=document.createElement("canvas");
+    c.width=256;c.height=256;
+    var ctx=c.getContext("2d");
+
+    // Linear gradient with extreme coordinates
+    var g1=ctx.createLinearGradient(-1e10,0,1e10,0);
+    g1.addColorStop(0,"red");
+    g1.addColorStop(1,"blue");
+    ctx.fillStyle=g1;
+    ctx.fillRect(0,0,256,256);
+    var pd=ctx.getImageData(128,128,1,1);
+    L("T16: extreme linear center=rgba("+pd.data[0]+","+pd.data[1]+","+pd.data[2]+","+pd.data[3]+")");
+
+    // Radial gradient zero radius
+    try{
+      var g2=ctx.createRadialGradient(128,128,0,128,128,0);
+      g2.addColorStop(0,"red");
+      g2.addColorStop(1,"blue");
+      ctx.fillStyle=g2;
+      ctx.fillRect(0,0,256,256);
+      L("T16: zero-radius radial OK");
+    }catch(e){L("T16: zero-radius err: "+e.message);}
+
+    // Conic gradient
+    try{
+      var g3=ctx.createConicGradient(0,128,128);
+      g3.addColorStop(0,"red");
+      g3.addColorStop(0.33,"green");
+      g3.addColorStop(0.66,"blue");
+      g3.addColorStop(1,"red");
+      ctx.fillStyle=g3;
+      ctx.fillRect(0,0,256,256);
+      var pd2=ctx.getImageData(0,0,256,256);
+      var unique=new Set();
+      for(var i=0;i<pd2.data.length;i+=4){
+        unique.add(pd2.data[i]+","+pd2.data[i+1]+","+pd2.data[i+2]);
+      }
+      L("T16: conic gradient unique colors="+unique.size);
+    }catch(e){L("T16: conic err: "+e.message);}
+
+    // Many color stops
+    var g4=ctx.createLinearGradient(0,0,256,0);
+    for(var i=0;i<256;i++) g4.addColorStop(i/255,"rgb("+i+",0,"+(255-i)+")");
+    ctx.fillStyle=g4;
+    ctx.fillRect(0,0,256,256);
+    L("T16: 256 color stops OK");
+
+    // NaN/Infinity in gradient coords
+    try{
+      var g5=ctx.createLinearGradient(NaN,0,256,0);
+      L("T16: NaN gradient created (unexpected)");
+    }catch(e){L("T16: NaN gradient err (expected): "+e.message);}
+
+    try{
+      var g6=ctx.createLinearGradient(0,0,Infinity,0);
+      L("T16: Infinity gradient created (unexpected)");
+    }catch(e){L("T16: Infinity gradient err (expected): "+e.message);}
+  }catch(e){L("T16: "+e.message);}
+  next();
+}});
+
+// ====== T17: Path2D complex operations ======
+tests.push({name:"T17-path2d", fn:function(){
+  L("--- T17: Path2D ---");
+  try{
+    var c=document.createElement("canvas");
+    c.width=256;c.height=256;
+    var ctx=c.getContext("2d");
+
+    // Complex SVG path
+    var p=new Path2D("M10,10 C20,20 40,20 50,10 S80,0 90,10 Q100,20 110,10 T130,10 A20,20 0 1 1 170,10 Z");
+    ctx.stroke(p);
+    L("T17: complex SVG path OK");
+
+    // Very long path
+    var longPath="M0,0 ";
+    for(var i=0;i<1000;i++) longPath+="L"+(i%256)+","+(i%256)+" ";
+    longPath+="Z";
+    var p2=new Path2D(longPath);
+    ctx.fill(p2);
+    L("T17: 1000-segment path OK");
+
+    // addPath with transform
+    var p3=new Path2D();
+    p3.rect(0,0,10,10);
+    var p4=new Path2D();
+    var dm=new DOMMatrix([2,0,0,2,100,100]);
+    p4.addPath(p3,dm);
+    ctx.fill(p4);
+    L("T17: addPath with DOMMatrix OK");
+
+    // roundRect
+    if(ctx.roundRect){
+      ctx.beginPath();
+      ctx.roundRect(10,10,100,50,[5,10,15,20]);
+      ctx.stroke();
+      L("T17: roundRect OK");
+
+      // Edge cases
+      try{
+        ctx.beginPath();
+        ctx.roundRect(0,0,0,0,[0]);
+        L("T17: zero-size roundRect OK");
+      }catch(e){L("T17: zero roundRect err: "+e.message);}
+
+      try{
+        ctx.beginPath();
+        ctx.roundRect(0,0,10,10,[1000]);
+        L("T17: huge-radius roundRect OK");
+      }catch(e){L("T17: huge roundRect err: "+e.message);}
+    }
+
+    // isPointInPath
+    var p5=new Path2D();
+    p5.rect(10,10,100,100);
+    L("T17: isPointInPath(50,50)="+ctx.isPointInPath(p5,50,50));
+    L("T17: isPointInPath(200,200)="+ctx.isPointInPath(p5,200,200));
+    L("T17: isPointInStroke(10,10)="+ctx.isPointInStroke(p5,10,10));
+  }catch(e){L("T17: "+e.message);}
+  next();
+}});
+
+// ====== T18: Intl.Segmenter iteration edge cases ======
+tests.push({name:"T18-segmenter", fn:function(){
+  L("--- T18: Intl.Segmenter deep ---");
+  try{
+    if(typeof Intl.Segmenter==='undefined'){
+      L("T18: Segmenter not available");
+      next();return;
+    }
+
+    var seg=new Intl.Segmenter("en",{granularity:"grapheme"});
+
+    // Very long string
+    var long="A".repeat(100000);
+    var count=0;
+    var iter=seg.segment(long);
+    for(var s of iter) count++;
+    L("T18: 100k graphemes="+count);
+
+    // Emoji sequences
+    var emoji="\u{1F468}‍\u{1F469}‍\u{1F467}‍\u{1F466}"; // family emoji
+    count=0;
+    for(var s of seg.segment(emoji)) count++;
+    L("T18: family emoji graphemes="+count);
+
+    // Word segmenter
+    var wseg=new Intl.Segmenter("ja",{granularity:"word"});
+    var jp="東京都は日本の首都です";
+    count=0;
+    var words=[];
+    for(var s of wseg.segment(jp)){
+      count++;
+      if(s.isWordLike) words.push(s.segment);
+    }
+    L("T18: JP words="+count+" wordLike="+words.join(","));
+
+    // Sentence segmenter
+    var sseg=new Intl.Segmenter("en",{granularity:"sentence"});
+    count=0;
+    for(var s of sseg.segment("Hello. World! How? Fine.")) count++;
+    L("T18: sentences="+count);
+  }catch(e){L("T18: "+e.message);}
+  next();
+}});
+
+// ====== T19: Multiple canvas contexts + GC pressure ======
+tests.push({name:"T19-canvas-gc", fn:function(){
+  L("--- T19: canvas GC pressure ---");
+  try{
+    // Create many canvases, get contexts, free, check for stale
+    var refs=[];
+    for(var round=0;round<10;round++){
+      for(var i=0;i<50;i++){
+        var cc=document.createElement("canvas");
+        cc.width=32;cc.height=32;
+        var cx=cc.getContext("2d");
+        cx.fillStyle="rgb("+round*25+","+(i*5)+",0)";
+        cx.fillRect(0,0,32,32);
+        refs.push(cc);
+      }
+    }
+    L("T19: created "+refs.length+" canvases");
+
+    // Destroy half
+    for(var i=0;i<refs.length;i+=2){
+      refs[i].width=0;refs[i].height=0;
+      refs[i]=null;
+    }
+
+    // GC pressure
+    for(var i=0;i<5000;i++) new ArrayBuffer(1024);
+
+    // Create new canvases in freed memory
+    var staleTotal=0;
+    for(var i=0;i<50;i++){
+      var nc=document.createElement("canvas");
+      nc.width=32;nc.height=32;
+      var nctx=nc.getContext("2d");
+      var pd=nctx.getImageData(0,0,32,32);
+      var nz=0;
+      for(var j=0;j<pd.data.length;j+=4)
+        if(pd.data[j]!==0||pd.data[j+1]!==0||pd.data[j+2]!==0||pd.data[j+3]!==0) nz++;
+      staleTotal+=nz;
+    }
+    L("T19: stale pixels in 50 new canvases="+staleTotal);
+    if(staleTotal>0) L("T19: *** STALE CANVAS DATA ***");
+  }catch(e){L("T19: "+e.message);}
+  next();
+}});
+
+// ====== T20: CSS calc / layout edge cases ======
+tests.push({name:"T20-css-layout", fn:function(){
+  L("--- T20: CSS layout edge cases ---");
+  try{
+    var div=document.createElement("div");
+    div.style.cssText="position:absolute;left:-9999px;top:0";
+    document.body.appendChild(div);
+
+    // Extreme values
+    var extremes=[
+      "width:calc(100vw * 1000)",
+      "width:calc(1px / 0)",
+      "width:calc(1px * NaN)",
+      "width:calc(100% - 100% + 1px)",
+      "font-size:calc(1em + 1px + 1pt + 1cm)",
+      "letter-spacing:100px",
+      "word-spacing:1000px",
+      "line-height:0.001",
+      "text-indent:-99999px"
+    ];
+
+    for(var i=0;i<extremes.length;i++){
+      div.style.cssText="position:absolute;left:-9999px;"+extremes[i];
+      div.textContent="Test text for layout "+i;
+      var cs=getComputedStyle(div);
+      L("T20: ["+i+"] "+extremes[i].split(":")[0]+"="+cs.getPropertyValue(extremes[i].split(":")[0]));
+    }
+
+    // CSS custom properties deep inheritance
+    var parent=document.createElement("div");
+    parent.style.cssText="position:absolute;left:-9999px";
+    var child=parent;
+    for(var i=0;i<50;i++){
+      child.style.setProperty("--var"+i, "val"+i);
+      var next=document.createElement("div");
+      child.appendChild(next);
+      child=next;
+    }
+    document.body.appendChild(parent);
+    var deepCS=getComputedStyle(child);
+    L("T20: deep var0="+deepCS.getPropertyValue("--var0")+" var49="+deepCS.getPropertyValue("--var49"));
+    document.body.removeChild(parent);
+
+    document.body.removeChild(div);
+  }catch(e){L("T20: "+e.message);}
+  next();
+}});
+
+// ====== T21: postMessage complex objects ======
+tests.push({name:"T21-postMessage", fn:function(){
+  L("--- T21: postMessage complex ---");
+  try{
+    // Self postMessage with various types
+    var received=0;
+    var handler=function(e){
+      received++;
+      if(received<=5){
+        var t=typeof e.data;
+        if(e.data instanceof ArrayBuffer) t="ArrayBuffer("+e.data.byteLength+")";
+        else if(e.data instanceof Map) t="Map("+e.data.size+")";
+        L("T21: received["+received+"]: "+t);
+      }
+      if(received>=7){
+        window.removeEventListener("message",handler);
+        next();
+      }
+    };
+    window.addEventListener("message",handler);
+
+    // Send various types
+    window.postMessage(new ArrayBuffer(64),"*");
+    window.postMessage(new Map([["a",1]]),"*");
+    window.postMessage(new Set([1,2,3]),"*");
+    window.postMessage(new Date(),"*");
+    window.postMessage(/regex/g,"*");
+    window.postMessage(new ImageData(2,2),"*");
+
+    // Transfer
+    var ab=new ArrayBuffer(128);
+    window.postMessage(ab,"*",[ab]);
+
+    // Fallback timeout
+    setTimeout(function(){
+      if(received<7){
+        window.removeEventListener("message",handler);
+        L("T21: timeout, received="+received);
+        next();
+      }
+    },2000);
+  }catch(e){L("T21: "+e.message);next();}
+}});
+
+// ====== T22: Canvas ImageBitmap transfer ======
+tests.push({name:"T22-imagebitmap", fn:function(){
+  L("--- T22: ImageBitmap operations ---");
+  try{
+    var c=document.createElement("canvas");
+    c.width=64;c.height=64;
+    var ctx=c.getContext("2d");
+    ctx.fillStyle="green";
+    ctx.fillRect(0,0,64,64);
+
+    createImageBitmap(c).then(function(bmp){
+      L("T22: bitmap "+bmp.width+"x"+bmp.height);
+
+      // Draw bitmap, close, draw again
+      var c2=document.createElement("canvas");
+      c2.width=64;c2.height=64;
+      var ctx2=c2.getContext("2d");
+      ctx2.drawImage(bmp,0,0);
+
+      bmp.close();
+      L("T22: bitmap closed");
+
+      // Draw closed bitmap
+      try{
+        ctx2.drawImage(bmp,0,0);
+        L("T22: draw closed bitmap succeeded (unexpected)");
+        // Check pixels
+        var pd=ctx2.getImageData(0,0,64,64);
+        var nz=0;
+        for(var i=0;i<pd.data.length;i+=4)
+          if(pd.data[i]!==0||pd.data[i+1]!==0||pd.data[i+2]!==0) nz++;
+        L("T22: pixels after closed draw: nz="+nz);
+      }catch(e){L("T22: draw closed err: "+e.message);}
+
+      // createImageBitmap with crop beyond canvas
+      createImageBitmap(c,32,32,128,128).then(function(bmp2){
+        L("T22: OOB crop bitmap: "+bmp2.width+"x"+bmp2.height);
+        var c3=document.createElement("canvas");
+        c3.width=bmp2.width;c3.height=bmp2.height;
+        var ctx3=c3.getContext("2d");
+        ctx3.drawImage(bmp2,0,0);
+        var pd2=ctx3.getImageData(0,0,bmp2.width,bmp2.height);
+        var green=0,other=0;
+        for(var i=0;i<pd2.data.length;i+=4){
+          if(pd2.data[i+1]===128) green++;
+          else if(pd2.data[i]!==0||pd2.data[i+1]!==0||pd2.data[i+2]!==0) other++;
+        }
+        L("T22: OOB crop: green="+green+" other="+other);
+        if(other>0) L("T22: *** NON-GREEN PIXELS IN OOB CROP ***");
+        next();
+      }).catch(function(e){L("T22: OOB crop err: "+e.message);next();});
+    }).catch(function(e){L("T22: bitmap err: "+e.message);next();});
+  }catch(e){L("T22: "+e.message);next();}
+}});
+
+// ====== T23: Worker message passing stress ======
+tests.push({name:"T23-worker-stress", fn:function(){
+  L("--- T23: Worker stress ---");
+  try{
+    var wcode='var count=0;onmessage=function(e){count++;'+
+      'if(e.data.type==="ab"){'+
+        'var u=new Uint8Array(e.data.buf);'+
+        'var nz=0;for(var i=0;i<u.length;i++)if(u[i]!==0xAA)nz++;'+
+        'postMessage({id:e.data.id,nz:nz,len:u.length});'+
+      '}else if(e.data.type==="alloc"){'+
+        'var bufs=[];for(var i=0;i<e.data.count;i++)bufs.push(new ArrayBuffer(e.data.size));'+
+        'postMessage({id:e.data.id,allocated:bufs.length});'+
+      '}else if(e.data.type==="done"){postMessage({done:true,count:count});}'+
+    '};';
+    var wb=new Blob([wcode],{type:"text/javascript"});
+    var w=new Worker(URL.createObjectURL(wb));
+
+    var responses=0;
+    w.onmessage=function(e){
+      responses++;
+      if(e.data.done){
+        L("T23: worker done, total msgs="+e.data.count);
+        w.terminate();
+        next();
+        return;
+      }
+      if(e.data.nz!==undefined && e.data.nz>0){
+        L("T23: *** Worker msg "+e.data.id+": "+e.data.nz+" unexpected bytes ***");
+      }
+    };
+
+    // Send many ArrayBuffers rapidly
+    for(var i=0;i<50;i++){
+      var ab=new ArrayBuffer(256);
+      var u=new Uint8Array(ab);
+      for(var j=0;j<256;j++) u[j]=0xAA;
+      w.postMessage({type:"ab",buf:ab,id:i},[ab]);
+    }
+
+    // Ask worker to allocate
+    w.postMessage({type:"alloc",count:1000,size:1024,id:"alloc"});
+
+    // Send done
+    setTimeout(function(){
+      w.postMessage({type:"done"});
+    },1000);
+
+    setTimeout(function(){
+      if(responses<52){
+        L("T23: timeout, responses="+responses);
+        w.terminate();
+        next();
+      }
+    },5000);
+  }catch(e){L("T23: "+e.message);next();}
+}});
+
+// ====== T24: MessageChannel ======
+tests.push({name:"T24-messagechannel", fn:function(){
+  L("--- T24: MessageChannel ---");
+  try{
+    if(typeof MessageChannel==='undefined'){
+      L("T24: MessageChannel not available");
+      next();return;
+    }
+    var mc=new MessageChannel();
+    var received=0;
+    mc.port1.onmessage=function(e){
+      received++;
+      if(e.data instanceof ArrayBuffer){
+        var u=new Uint8Array(e.data);
+        var nz=0;
+        for(var i=0;i<u.length;i++) if(u[i]!==0xBB) nz++;
+        L("T24: port1 got AB("+e.data.byteLength+") unexpected="+nz);
+      }
+      if(received>=3){
+        L("T24: all received");
+        next();
+      }
+    };
+
+    // Send through channel
+    var ab1=new ArrayBuffer(512);
+    var u1=new Uint8Array(ab1);
+    for(var i=0;i<512;i++) u1[i]=0xBB;
+    mc.port2.postMessage(ab1,[ab1]);
+    L("T24: sent AB via transfer, orig.byteLength="+ab1.byteLength);
+
+    mc.port2.postMessage({test:"data"});
+    mc.port2.postMessage(new ArrayBuffer(64));
+
+    setTimeout(function(){
+      if(received<3){L("T24: timeout received="+received);next();}
+    },2000);
+  }catch(e){L("T24: "+e.message);next();}
+}});
+
+// ====== T25: Misc API availability ======
+tests.push({name:"T25-api-check", fn:function(){
+  L("--- T25: API availability ---");
+  var apis=[
+    ["ResizeObserver",typeof ResizeObserver],
+    ["IntersectionObserver",typeof IntersectionObserver],
+    ["MutationObserver",typeof MutationObserver],
+    ["PerformanceObserver",typeof PerformanceObserver],
+    ["BroadcastChannel",typeof BroadcastChannel],
+    ["MessageChannel",typeof MessageChannel],
+    ["EventSource",typeof EventSource],
+    ["WebSocket",typeof WebSocket],
+    ["fetch",typeof fetch],
+    ["Request",typeof Request],
+    ["Response",typeof Response],
+    ["Headers",typeof Headers],
+    ["AbortController",typeof AbortController],
+    ["TextEncoder",typeof TextEncoder],
+    ["TextDecoder",typeof TextDecoder],
+    ["URL",typeof URL],
+    ["URLSearchParams",typeof URLSearchParams],
+    ["FormData",typeof FormData],
+    ["ReadableStream",typeof ReadableStream],
+    ["WritableStream",typeof WritableStream],
+    ["TransformStream",typeof TransformStream],
+    ["CompressionStream",typeof CompressionStream],
+    ["DecompressionStream",typeof DecompressionStream],
+    ["Blob",typeof Blob],
+    ["File",typeof File],
+    ["FileReader",typeof FileReader],
+    ["ImageData",typeof ImageData],
+    ["ImageBitmap",typeof ImageBitmap],
+    ["Path2D",typeof Path2D],
+    ["DOMMatrix",typeof DOMMatrix],
+    ["DOMPoint",typeof DOMPoint],
+    ["DOMRect",typeof DOMRect],
+    ["CSSStyleSheet",typeof CSSStyleSheet],
+    ["CustomEvent",typeof CustomEvent],
+    ["Proxy",typeof Proxy],
+    ["Reflect",typeof Reflect],
+    ["WeakRef",typeof WeakRef],
+    ["FinalizationRegistry",typeof FinalizationRegistry],
+    ["queueMicrotask",typeof queueMicrotask],
+    ["structuredClone",typeof structuredClone],
+    ["reportError",typeof reportError],
+    ["crypto",typeof crypto],
+    ["SubtleCrypto",(typeof crypto!=='undefined'&&crypto.subtle)?"yes":"no"],
+    ["caches",typeof caches],
+    ["indexedDB",typeof indexedDB],
+    ["localStorage",typeof localStorage],
+    ["sessionStorage",typeof sessionStorage]
+  ];
+  for(var i=0;i<apis.length;i++){
+    L("T25: "+apis[i][0]+"="+apis[i][1]);
+  }
+  next();
+}});
+
+</script>
+</body>
+</html>

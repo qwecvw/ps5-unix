@@ -72,7 +72,7 @@
 - [ ] Kernel read/write
 - [ ] Загрузка Linux
 
-## Info leak — текущие исследования (Stage 10)
+## Info leak — текущие исследования
 
 Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Нужен отдельный info leak.
 
@@ -80,30 +80,59 @@ Canvas UAF даёт same-type alias, но НЕ ликает heap pointers. Ну�
 - CVE-2023-42916 (OOB read), CVE-2023-41976 (UAF), CVE-2023-40447 (mem), CVE-2024-23213 (mem)
 - Все баги security-restricted на WebKit Bugzilla
 
-**Stage 11 — активные направления:**
-- Intl/ICU attack surface (Intl.Segmenter, ListFormat, NumberFormat — ICU OOB history)
-- MediaSource + createImageBitmap (crop OOB, chained bitmap UAF, OffscreenCanvas transfer)
-- Opus 5.5 query (docs/opus-query-stage11-v2.md) — ждёт ответа
+### Stage 16 — Streams API + RAB OOB (текущий)
 
-**Уже проверено (Stage 11, нет крашей):**
-- SVG/SMIL DOM lifecycle — все манипуляции стабильны
+12 тестов: BYOB reader, CompressionStream, DecompressionStream, TransformStream, Response, BroadcastChannel + RAB resize TOCTOU. Самое перспективное:
+- ReadableStream BYOB reader пишет в user-provided buffer — если pull callback ресайзит RAB, возможна OOB write
+- CompressionStream/DecompressionStream обрабатывают бинарные данные через внутренние буферы
+- Response constructor + RAB shrink до чтения body
+- BroadcastChannel structured clone (та же TOCTOU как у structuredClone)
+
+### Stage 15 — 25-test overnight probe (всё dead)
+
+Комплексный тест (T01-T25) с 10-сек watchdog. Результат:
+- T07: полный environment dump PS5 (UA, screen, platform, vendor)
+- T12: `ta.length=999999` можно overrideить, но internal ops используют slots
+- T25: обнаружены CompressionStream, DecompressionStream, ReadableStream, WritableStream, TransformStream, BroadcastChannel
+- Все exploitation тесты dead (canvas pattern freed, SVG filters, alpha roundtrip, GC pressure)
+
+### Stage 14 — DataView/Encode/Species (всё dead)
+
+- **DataView (stage14-dv):** DataView auto-tracks RAB resize. Slice имеет TOCTOU на length, но data copy bounds-checked (нули)
+- **TextEncoder/Blob (stage14-encode):** encodeInto отклоняет invalid view. Blob([TypedArray]) вызывает toString() (WebKit quirk). crypto.subtle НЕ доступен
+- **Species (stage14-species):** Symbol.species срабатывает между length capture и copy, но data copy bounds-checked. Canvas2D.filter НЕ доступен. rAF timestamps integer 15-16ms
+
+### Stage 13 — TypedArray callback TOCTOU (подтверждённые баги, не exploitable)
+
+4 подтверждённых TOCTOU бага в WebKit RAB:
+1. **structuredClone RAB** — clone захватывает pre-shrink size/data
+2. **TypedArray.filter/reduce/map** — итерируют за shrunk boundary (canonical NaN 0x7ff8000000000000)
+3. **TypedArray.slice** — возвращает pre-shrink length array (нули за boundary)
+4. **TypedArray.slice + Symbol.species** — species fires между length capture и copy (нули за boundary)
+
+Все баги имеют secondary bounds check на actual data access — raw memory не читается.
+
+### Stage 12 — Stale/Video/OOB (всё dead)
+
+- Canvas stale data, ArrayBuffer stale, ImageData stale — всё зануляется
+- MediaSource fMP4 — decoder отклоняет junk payloads
+- createImageBitmap crop OOB — clamp к границам
+
+### Stage 11 — FontFace/SVG/Intl/Media
+
 - CSSFontFace iterateClients UAF (CVE-2026-43715) — объекты НЕ фрилятся на 14.23
+- SVG/SMIL DOM lifecycle — все манипуляции стабильны
 - WebAudio/AudioContext — ОТКЛЮЧЁН
+- Доступные API: MediaSource, createImageBitmap, Path2D, Intl.Segmenter, Intl.ListFormat, adoptedStyleSheets
 
-**Дополнительные доступные API (обнаружены Stage 11):**
-- MediaSource, createImageBitmap, Path2D, Intl.Segmenter, Intl.ListFormat, adoptedStyleSheets
+### Мёртвые направления (Stage 8-10)
 
-**Мёртвые направления (Stage 8-10) — всё протестировано на PS5 14.23:**
 - Canvas UAF same-type alias — getters возвращают JS объекты, не raw pointers
-- RAB valueOf resize races — bounds re-checked после valueOf (set/fill/copyWithin/DataView)
-- RAB grow/shrink stale data — PS5 зануляет на каждый resize, rapid cycle race тоже нет
-- ArrayBuffer.slice size confusion — oversized result, но extra bytes = zero (не stale heap)
-- CVE-2023-42852 YARR regex OOB — /v flag работает, но regex не крашит (пропатчен)
-- Cross-type spray — alias canvas alive = память не фрилится
-- FontFaceSet UAF — объекты не фрилятся на 14.23
-- APNG overread — декодер блокирует malformed frames на 14.20+
-- RAB OOB — JSC канонизирует NaN, Uint32 возвращает 0
-- RAB + Canvas UAF overlap — разные аллокаторы, краш
+- RAB valueOf resize races — bounds re-checked после valueOf
+- RAB grow/shrink stale data — PS5 зануляет на каждый resize
+- ArrayBuffer.slice size confusion — extra bytes = zero
+- CVE-2023-42852 YARR regex OOB — пропатчен
+- Cross-type spray, FontFaceSet UAF, APNG overread, RAB OOB — всё dead
 - content-visibility UAF — CSS property только с Safari 18.0
 - CVE-2024-23222 — DFG JIT TOCTOU, JIT отключён
 

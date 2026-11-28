@@ -4,6 +4,8 @@ __pycache__/
 *.pem
 *.key
 captive2.log
+server/server.log
+*.jpg
 server/reports/
 exploits/Byepervisor/
 exploits/PS5-IPV6-Kernel-Exploit/

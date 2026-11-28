@@ -1,0 +1,609 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>S12VID</title></head>
+<body style="background:#111;color:#0f0;font-family:monospace;padding:10px">
+<button id="b" onclick="go()" style="font-size:28px;padding:15px 40px;background:#f00;color:#fff;border:none">START</button>
+<div id="s" style="font-size:14px;margin-top:10px;white-space:pre"></div>
+<video id="vid" width="64" height="64" style="display:none" muted></video>
+<canvas id="cv" width="64" height="64" style="display:none"></canvas>
+<script>
+function L(s){try{var x=new XMLHttpRequest();x.open("POST","/log",false);x.setRequestHeader("Content-Type","application/json");x.send('{"msg":"'+s.replace(/[\\"]/g,function(c){return '\\'+c;})+'"}');}catch(e){}}
+function S(s){document.getElementById("s").textContent+=s+"\n";}
+function hexbyte(b){return ("0"+b.toString(16)).slice(-2);}
+
+// === Build minimal fragmented MP4 ===
+// fMP4 structure: ftyp + moov (with mvex) + moof + mdat
+
+function writeU32(buf,off,val){
+  buf[off]=(val>>24)&0xFF;buf[off+1]=(val>>16)&0xFF;
+  buf[off+2]=(val>>8)&0xFF;buf[off+3]=val&0xFF;
+}
+function writeStr(buf,off,s){
+  for(var i=0;i<s.length;i++) buf[off+i]=s.charCodeAt(i);
+}
+function boxSize(size,type){
+  // Returns header: [size(4)] [type(4)]
+  var h=new Uint8Array(8);
+  writeU32(h,0,size);
+  writeStr(h,4,type);
+  return h;
+}
+
+function buildFtyp(){
+  // ftyp box: brand=isom, version=0, compatible=isom,avc1
+  var size=20;
+  var buf=new Uint8Array(size);
+  writeU32(buf,0,size);
+  writeStr(buf,4,"ftyp");
+  writeStr(buf,8,"isom");  // major brand
+  writeU32(buf,12,0);       // minor version
+  writeStr(buf,16,"isom");  // compatible
+  return buf;
+}
+
+function buildMoov(w,h){
+  // Minimal moov for fragmented MP4
+  // moov > mvhd + trak > (tkhd + mdia > (mdhd + hdlr + minf > (vmhd + dinf + stbl))) + mvex > trex
+
+  // SPS/PPS for 64x64 baseline (minimal)
+  // SPS: profile_idc=66(baseline), level=30, pic_width=64, pic_height=64
+  var sps=new Uint8Array([
+    0x67, 0x42, 0x00, 0x1e, 0xe9, 0x40, 0x10, 0x04,
+    0x68, 0x00, 0x00, 0x03, 0x00, 0x08, 0x00, 0x00,
+    0x03, 0x01, 0xe0, 0x40
+  ]);
+  // PPS
+  var pps=new Uint8Array([0x68, 0xce, 0x38, 0x80]);
+
+  // avcC box
+  var avcCSize=8+6+1+2+sps.length+1+2+pps.length;
+  var avcC=new Uint8Array(avcCSize);
+  writeU32(avcC,0,avcCSize);
+  writeStr(avcC,4,"avcC");
+  avcC[8]=1;        // version
+  avcC[9]=sps[1];   // profile
+  avcC[10]=sps[2];  // compat
+  avcC[11]=sps[3];  // level
+  avcC[12]=0xFF;    // lengthSizeMinusOne=3 (4-byte NALU length)
+  avcC[13]=0xE1;    // numSPS=1
+  avcC[14]=(sps.length>>8)&0xFF;
+  avcC[15]=sps.length&0xFF;
+  avcC.set(sps,16);
+  var ppsOff=16+sps.length;
+  avcC[ppsOff]=1;   // numPPS=1
+  avcC[ppsOff+1]=(pps.length>>8)&0xFF;
+  avcC[ppsOff+2]=pps.length&0xFF;
+  avcC.set(pps,ppsOff+3);
+
+  // avc1 (visual sample entry)
+  var avc1Size=8+70+avcCSize;
+  var avc1=new Uint8Array(avc1Size);
+  writeU32(avc1,0,avc1Size);
+  writeStr(avc1,4,"avc1");
+  // 6 reserved + 2 data_ref_index
+  avc1[14]=0;avc1[15]=1; // data_ref_index=1
+  // 16 bytes reserved
+  // width, height at offset 32,34
+  avc1[32]=(w>>8)&0xFF;avc1[33]=w&0xFF;
+  avc1[34]=(h>>8)&0xFF;avc1[35]=h&0xFF;
+  // horiz/vert resolution
+  writeU32(avc1,36,0x00480000); // 72dpi
+  writeU32(avc1,40,0x00480000);
+  // reserved 4
+  avc1[48]=0;avc1[49]=1; // frame_count=1
+  // compressor name 32 bytes (zeros ok)
+  avc1[80]=0x18; // depth=24
+  avc1[82]=0xFF;avc1[83]=0xFF; // pre_defined=-1
+  avc1.set(avcC,8+70);
+
+  // stsd
+  var stsdSize=8+4+4+avc1Size;
+  var stsd=new Uint8Array(stsdSize);
+  writeU32(stsd,0,stsdSize);
+  writeStr(stsd,4,"stsd");
+  writeU32(stsd,8,0); // version+flags
+  writeU32(stsd,12,1); // entry_count
+  stsd.set(avc1,16);
+
+  // Empty required boxes: stts, stsc, stsz, stco
+  function emptyFullBox(type){
+    var b=new Uint8Array(16);
+    writeU32(b,0,16);writeStr(b,4,type);
+    // version+flags=0, count=0
+    return b;
+  }
+  var stts=emptyFullBox("stts");
+  var stsc=emptyFullBox("stsc");
+  var stsz=new Uint8Array(20);
+  writeU32(stsz,0,20);writeStr(stsz,4,"stsz");
+  // version+flags=0, sample_size=0, count=0
+  var stco=emptyFullBox("stco");
+
+  // stbl
+  var stblPayload=stsd.length+stts.length+stsc.length+stsz.length+stco.length;
+  var stblSize=8+stblPayload;
+
+  // dinf > dref
+  var dref=new Uint8Array(28);
+  writeU32(dref,0,28);writeStr(dref,4,"dref");
+  writeU32(dref,8,0);writeU32(dref,12,1);
+  writeU32(dref,16,12);writeStr(dref,20,"url ");
+  writeU32(dref,24,1); // self-contained flag
+  var dinfSize=8+dref.length;
+
+  // vmhd
+  var vmhd=new Uint8Array(20);
+  writeU32(vmhd,0,20);writeStr(vmhd,4,"vmhd");
+  vmhd[8]=0;vmhd[9]=0;vmhd[10]=0;vmhd[11]=1; // version=0, flags=1
+
+  // minf
+  var minfPayload=vmhd.length+dinfSize+stblSize;
+  var minfSize=8+minfPayload;
+
+  // hdlr
+  var hdlr=new Uint8Array(33);
+  writeU32(hdlr,0,33);writeStr(hdlr,4,"hdlr");
+  writeU32(hdlr,8,0); // version+flags
+  writeU32(hdlr,12,0); // pre_defined
+  writeStr(hdlr,16,"vide"); // handler_type
+  // 12 reserved
+  hdlr[32]=0; // name (empty)
+
+  // mdhd
+  var mdhd=new Uint8Array(32);
+  writeU32(mdhd,0,32);writeStr(mdhd,4,"mdhd");
+  writeU32(mdhd,8,0); // version+flags
+  writeU32(mdhd,12,0); // creation
+  writeU32(mdhd,16,0); // modification
+  writeU32(mdhd,20,90000); // timescale
+  writeU32(mdhd,24,0); // duration (unknown for fragmented)
+  mdhd[28]=0x55;mdhd[29]=0xC4; // language=und
+
+  // mdia
+  var mdiaPayload=mdhd.length+hdlr.length+minfSize;
+  var mdiaSize=8+mdiaPayload;
+
+  // tkhd
+  var tkhd=new Uint8Array(92);
+  writeU32(tkhd,0,92);writeStr(tkhd,4,"tkhd");
+  tkhd[8]=0;tkhd[9]=0;tkhd[10]=0;tkhd[11]=3; // version=0, flags=3 (enabled+in_movie)
+  writeU32(tkhd,12,0); // creation
+  writeU32(tkhd,16,0); // modification
+  writeU32(tkhd,20,1); // track_id
+  // duration=0
+  // reserved
+  tkhd[52]=0;tkhd[53]=1; // layer=0 (already), alt_group=0, volume=0 (video)
+  // matrix: identity
+  writeU32(tkhd,56,0x00010000);
+  writeU32(tkhd,72,0x00010000);
+  writeU32(tkhd,88,0x40000000);
+  // width, height (16.16 fixed point)
+  writeU32(tkhd,84,w<<16);
+  writeU32(tkhd,88,h<<16);
+
+  // trak
+  var trakPayload=tkhd.length+mdiaSize;
+  var trakSize=8+trakPayload;
+
+  // mvhd
+  var mvhd=new Uint8Array(108);
+  writeU32(mvhd,0,108);writeStr(mvhd,4,"mvhd");
+  writeU32(mvhd,8,0); // version+flags
+  writeU32(mvhd,20,90000); // timescale
+  writeU32(mvhd,24,0); // duration
+  writeU32(mvhd,28,0x00010000); // rate=1.0
+  mvhd[32]=0x01;mvhd[33]=0x00; // volume=1.0
+  // matrix identity
+  writeU32(mvhd,44,0x00010000);
+  writeU32(mvhd,60,0x00010000);
+  writeU32(mvhd,76,0x40000000);
+  writeU32(mvhd,104,2); // next_track_id
+
+  // trex (track extends for fragmented)
+  var trex=new Uint8Array(32);
+  writeU32(trex,0,32);writeStr(trex,4,"trex");
+  writeU32(trex,8,0); // version+flags
+  writeU32(trex,12,1); // track_id
+  writeU32(trex,16,1); // default_sample_description_index
+  writeU32(trex,20,0); // default_sample_duration
+  writeU32(trex,24,0); // default_sample_size
+  writeU32(trex,28,0); // default_sample_flags
+
+  // mvex
+  var mvexSize=8+trex.length;
+
+  // Calculate total moov size
+  var moovPayload=mvhd.length+trakSize+mvexSize;
+  var moovSize=8+moovPayload;
+
+  // Assemble
+  var moov=new Uint8Array(moovSize);
+  var pos=0;
+  writeU32(moov,0,moovSize);writeStr(moov,4,"moov");pos=8;
+  moov.set(mvhd,pos);pos+=mvhd.length;
+
+  // trak
+  writeU32(moov,pos,trakSize);writeStr(moov,pos+4,"trak");pos+=8;
+  moov.set(tkhd,pos);pos+=tkhd.length;
+
+  // mdia
+  writeU32(moov,pos,mdiaSize);writeStr(moov,pos+4,"mdia");pos+=8;
+  moov.set(mdhd,pos);pos+=mdhd.length;
+  moov.set(hdlr,pos);pos+=hdlr.length;
+
+  // minf
+  writeU32(moov,pos,minfSize);writeStr(moov,pos+4,"minf");pos+=8;
+  moov.set(vmhd,pos);pos+=vmhd.length;
+
+  // dinf
+  writeU32(moov,pos,dinfSize);writeStr(moov,pos+4,"dinf");pos+=8;
+  moov.set(dref,pos);pos+=dref.length;
+
+  // stbl
+  writeU32(moov,pos,stblSize);writeStr(moov,pos+4,"stbl");pos+=8;
+  moov.set(stsd,pos);pos+=stsd.length;
+  moov.set(stts,pos);pos+=stts.length;
+  moov.set(stsc,pos);pos+=stsc.length;
+  moov.set(stsz,pos);pos+=stsz.length;
+  moov.set(stco,pos);pos+=stco.length;
+
+  // mvex
+  writeU32(moov,pos,mvexSize);writeStr(moov,pos+4,"mvex");pos+=8;
+  moov.set(trex,pos);pos+=trex.length;
+
+  return moov;
+}
+
+function buildFragment(seqNum, sampleData, duration){
+  // moof > (mfhd + traf > (tfhd + tfdt + trun))
+  var sampleSize=sampleData.length;
+
+  // trun
+  var trunSize=8+4+4+4+sampleSize*0+4+4; // version+flags, sample_count, data_offset, (size+duration per sample)
+  trunSize=8+4+4+4+8; // simplified: flags=0x000301 (data-offset + duration + size)
+  var trun=new Uint8Array(trunSize);
+  writeU32(trun,0,trunSize);writeStr(trun,4,"trun");
+  writeU32(trun,8,0x000301); // version=0, flags: data-offset-present + sample-duration + sample-size
+  writeU32(trun,12,1); // sample_count=1
+  // data_offset: will be patched after moof is built
+  writeU32(trun,16,0); // placeholder
+  writeU32(trun,20,duration); // sample_duration
+  writeU32(trun,24,sampleSize); // sample_size
+
+  // tfdt (track fragment decode time)
+  var tfdt=new Uint8Array(16);
+  writeU32(tfdt,0,16);writeStr(tfdt,4,"tfdt");
+  writeU32(tfdt,8,0x01000000); // version=1
+  // baseMediaDecodeTime = 0 (8 bytes for version 1)
+  // Already zero
+
+  // tfhd
+  var tfhd=new Uint8Array(16);
+  writeU32(tfhd,0,16);writeStr(tfhd,4,"tfhd");
+  writeU32(tfhd,8,0x020000); // flags: default-base-is-moof
+  writeU32(tfhd,12,1); // track_id
+
+  // traf
+  var trafPayload=tfhd.length+tfdt.length+trun.length;
+  var trafSize=8+trafPayload;
+
+  // mfhd
+  var mfhd=new Uint8Array(16);
+  writeU32(mfhd,0,16);writeStr(mfhd,4,"mfhd");
+  writeU32(mfhd,8,0); // version+flags
+  writeU32(mfhd,12,seqNum);
+
+  // moof
+  var moofPayload=mfhd.length+trafSize;
+  var moofSize=8+moofPayload;
+
+  // mdat
+  var mdatSize=8+sampleSize;
+
+  // Patch data_offset in trun: offset from moof start to mdat payload
+  var dataOffset=moofSize+8; // moof size + mdat header
+  writeU32(trun,16,dataOffset);
+
+  // Assemble moof
+  var moof=new Uint8Array(moofSize);
+  var pos=0;
+  writeU32(moof,0,moofSize);writeStr(moof,4,"moof");pos=8;
+  moof.set(mfhd,pos);pos+=mfhd.length;
+  writeU32(moof,pos,trafSize);writeStr(moof,pos+4,"traf");pos+=8;
+  moof.set(tfhd,pos);pos+=tfhd.length;
+  moof.set(tfdt,pos);pos+=tfdt.length;
+  moof.set(trun,pos);pos+=trun.length;
+
+  // Assemble mdat
+  var mdat=new Uint8Array(mdatSize);
+  writeU32(mdat,0,mdatSize);writeStr(mdat,4,"mdat");
+  mdat.set(sampleData,8);
+
+  // Combine
+  var result=new Uint8Array(moofSize+mdatSize);
+  result.set(moof,0);
+  result.set(mdat,moofSize);
+  return result;
+}
+
+function go(){
+document.getElementById("b").style.display="none";
+S("running...");
+L("=== S12VID: MediaSource video decoder probe ===");
+
+var video=document.getElementById("vid");
+var cv=document.getElementById("cv");
+var ctx=cv.getContext("2d");
+var W=64,H=64;
+
+// === VA: Valid init segment + junk frame data ===
+L("--- VA: fMP4 init + junk frame ---");
+
+var ftyp=buildFtyp();
+var moov=buildMoov(W,H);
+L("VA: ftyp="+ftyp.length+"B moov="+moov.length+"B");
+
+// Init segment = ftyp + moov
+var initSeg=new Uint8Array(ftyp.length+moov.length);
+initSeg.set(ftyp,0);
+initSeg.set(moov,ftyp.length);
+
+var ms=new MediaSource();
+var url=URL.createObjectURL(ms);
+video.src=url;
+
+ms.addEventListener("sourceopen",function(){
+  L("VA: sourceopen");
+
+  var codec='video/mp4; codecs="avc1.42001e"';
+  if(!MediaSource.isTypeSupported(codec)){
+    L("VA: codec not supported, trying avc1.42E01E");
+    codec='video/mp4; codecs="avc1.42E01E"';
+  }
+
+  try{
+    var sb=ms.addSourceBuffer(codec);
+    L("VA: SourceBuffer created");
+
+    // Append init segment
+    sb.addEventListener("updateend",function onInitDone(){
+      sb.removeEventListener("updateend",onInitDone);
+      L("VA: init segment appended");
+
+      // Create a "frame" - just junk data with NALU header
+      // 4-byte length prefix + IDR slice header
+      var frameSize=W*H*3/2; // YUV420 size for 64x64
+      var frameData=new Uint8Array(4+frameSize);
+      writeU32(frameData,0,frameSize); // NALU length
+      frameData[4]=0x65; // IDR slice (nal_unit_type=5)
+      // Fill with pattern
+      for(var i=5;i<frameData.length;i++) frameData[i]=(i*7)&0xFF;
+
+      var fragment=buildFragment(1,frameData,3000);
+      L("VA: fragment="+fragment.length+"B");
+
+      sb.addEventListener("updateend",function onFragDone(){
+        sb.removeEventListener("updateend",onFragDone);
+        L("VA: fragment appended, sb.buffered.length="+sb.buffered.length);
+        if(sb.buffered.length>0){
+          L("VA: buffered range: "+sb.buffered.start(0)+"-"+sb.buffered.end(0));
+          video.currentTime=sb.buffered.start(0);
+        }
+
+        // Try to draw frame
+        video.addEventListener("seeked",function onSeeked(){
+          video.removeEventListener("seeked",onSeeked);
+          L("VA: seeked, videoWidth="+video.videoWidth+" videoHeight="+video.videoHeight);
+          L("VA: readyState="+video.readyState);
+
+          if(video.videoWidth>0){
+            cv.width=video.videoWidth;
+            cv.height=video.videoHeight;
+            ctx.drawImage(video,0,0);
+            var pd=ctx.getImageData(0,0,cv.width,cv.height);
+            L("VA: got "+pd.data.length+" bytes from frame");
+
+            // Analyze: look for non-zero, non-pattern data
+            var nonZero=0, uniqueVals={};
+            for(var i=0;i<pd.data.length;i+=4){
+              var r=pd.data[i],g=pd.data[i+1],b=pd.data[i+2];
+              if(r!==0||g!==0||b!==0) nonZero++;
+              var key=r+","+g+","+b;
+              uniqueVals[key]=(uniqueVals[key]||0)+1;
+            }
+            L("VA: nonzero pixels="+nonZero+"/"+((pd.data.length/4)|0));
+            var uniqueCount=Object.keys(uniqueVals).length;
+            L("VA: unique colors="+uniqueCount);
+
+            // Dump first 4 rows
+            for(var y=0;y<Math.min(4,cv.height);y++){
+              var line="";
+              for(var x=0;x<Math.min(16,cv.width);x++){
+                var off=(y*cv.width+x)*4;
+                line+=hexbyte(pd.data[off])+hexbyte(pd.data[off+1])+hexbyte(pd.data[off+2])+hexbyte(pd.data[off+3])+" ";
+              }
+              L("VA: row"+y+": "+line.trim());
+            }
+
+            // If many unique colors, might be uninitialized memory
+            if(uniqueCount>100) L("VA: *** HIGH COLOR ENTROPY — POSSIBLE UNINITIALIZED DATA ***");
+          }else{
+            L("VA: no video dimensions (decode failed, expected for junk)");
+          }
+          testVB();
+        });
+
+        video.addEventListener("error",function(){
+          L("VA: video error: "+(video.error?video.error.message:"unknown"));
+          testVB();
+        });
+
+      });
+
+      sb.addEventListener("error",function(){
+        L("VA: sb error on fragment append");
+        testVB();
+      });
+
+      // Timeout: if no seeked/error after 3s, decoder rejected frame
+      setTimeout(function(){
+        L("VA: timeout — decoder rejected junk frame (expected)");
+        L("VA: video.readyState="+video.readyState+" videoWidth="+video.videoWidth);
+        if(video.videoWidth>0){
+          cv.width=video.videoWidth;cv.height=video.videoHeight;
+          ctx.drawImage(video,0,0);
+          var pd=ctx.getImageData(0,0,cv.width,cv.height);
+          L("VA: got "+pd.data.length+" bytes");
+        }
+        testVB();
+      },3000);
+
+      try{
+        sb.appendBuffer(fragment);
+      }catch(e){
+        L("VA: appendBuffer err: "+e.message);
+        testVB();
+      }
+    });
+
+    sb.addEventListener("error",function(){
+      L("VA: sb error on init");
+      testVB();
+    });
+
+    sb.appendBuffer(initSeg);
+  }catch(e){
+    L("VA: "+e.message);
+    testVB();
+  }
+});
+
+ms.addEventListener("error",function(){
+  L("VA: MediaSource error");
+  testVB();
+});
+
+// === VB: drawImage from video element to canvas — timing test ===
+var vbCalled=false;
+function testVB(){
+  if(vbCalled)return;vbCalled=true;
+  L("--- VB: Video element img tag decode ---");
+
+  // Load a real tiny image via <img>, draw to canvas, check for stale data
+  // Create canvas with fillRect, then drawImage smaller image over part of it
+  var cv2=document.createElement("canvas");
+  cv2.width=128;cv2.height=128;
+  var ctx2=cv2.getContext("2d");
+
+  // Fill entire canvas with known pattern
+  ctx2.fillStyle="#FF00FF";
+  ctx2.fillRect(0,0,128,128);
+
+  // Now clear canvas and immediately read — check for stale data
+  cv2.width=128; // This resets canvas (clears)
+  ctx2=cv2.getContext("2d");
+  var pd2=ctx2.getImageData(0,0,128,128);
+  var staleCount=0;
+  for(var i=0;i<pd2.data.length;i+=4){
+    if(pd2.data[i]!==0||pd2.data[i+1]!==0||pd2.data[i+2]!==0||pd2.data[i+3]!==0) staleCount++;
+  }
+  L("VB: canvas reset stale pixels="+staleCount);
+  if(staleCount>0) L("VB: *** STALE DATA AFTER CANVAS RESET ***");
+
+  // Test: resize canvas to larger size, check for uninitialized pixels
+  cv2.width=256;cv2.height=256;
+  ctx2=cv2.getContext("2d");
+  // Draw small rect in corner
+  ctx2.fillStyle="#0000FF";
+  ctx2.fillRect(0,0,4,4);
+  // Read far corner — should be zero
+  var pd3=ctx2.getImageData(200,200,56,56);
+  var farStale=0;
+  for(var i=0;i<pd3.data.length;i+=4){
+    if(pd3.data[i]!==0||pd3.data[i+1]!==0||pd3.data[i+2]!==0||pd3.data[i+3]!==0) farStale++;
+  }
+  L("VB: far corner stale="+farStale);
+
+  testVC();
+}
+
+// === VC: Canvas toBlob/toDataURL type confusion ===
+function testVC(){
+  L("--- VC: Canvas toBlob formats ---");
+
+  var cv3=document.createElement("canvas");
+  cv3.width=32;cv3.height=32;
+  var ctx3=cv3.getContext("2d");
+  ctx3.fillStyle="#123456";
+  ctx3.fillRect(0,0,32,32);
+
+  // Test supported formats
+  var formats=["image/png","image/jpeg","image/webp","image/bmp"];
+  var tested=0;
+
+  for(var fi=0;fi<formats.length;fi++){
+    (function(fmt){
+      try{
+        var dataUrl=cv3.toDataURL(fmt);
+        L("VC: toDataURL("+fmt+"): len="+dataUrl.length+" prefix="+dataUrl.substring(0,30));
+
+        // Check if format was actually used
+        if(dataUrl.indexOf("data:"+fmt)===0){
+          L("VC: "+fmt+" natively supported");
+        }else{
+          L("VC: "+fmt+" fell back to "+dataUrl.substring(0,dataUrl.indexOf(",")));
+        }
+      }catch(e){
+        L("VC: toDataURL("+fmt+") err: "+e.message);
+      }
+      tested++;
+      if(tested>=formats.length) testVD();
+    })(formats[fi]);
+  }
+}
+
+// === VD: Canvas putImageData + getImageData race with UAF alias ===
+function testVD(){
+  L("--- VD: Rapid canvas create/destroy + readback ---");
+
+  // Create many canvases rapidly, write pattern, destroy, check for stale data
+  for(var round=0;round<5;round++){
+    var canvases=[];
+    // Create and fill
+    for(var i=0;i<20;i++){
+      var c=document.createElement("canvas");
+      c.width=32;c.height=32;
+      var x=c.getContext("2d");
+      x.fillStyle="rgb("+(i*10)+","+(i*5)+","+(255-i*10)+")";
+      x.fillRect(0,0,32,32);
+      canvases.push(c);
+    }
+    // "Destroy" by removing references and creating new ones
+    canvases=null;
+    // GC pressure
+    for(var i=0;i<500;i++) new ArrayBuffer(1024);
+
+    // Now create new canvas and check for stale data
+    var fresh=document.createElement("canvas");
+    fresh.width=32;fresh.height=32;
+    var fctx=fresh.getContext("2d");
+    var fpd=fctx.getImageData(0,0,32,32);
+    var stale=0;
+    for(var i=0;i<fpd.data.length;i+=4){
+      if(fpd.data[i]!==0||fpd.data[i+1]!==0||fpd.data[i+2]!==0||fpd.data[i+3]!==0) stale++;
+    }
+    if(stale>0) L("VD: round "+round+": STALE pixels="+stale+" ***");
+  }
+  L("VD: 5 rounds done");
+
+  // Final
+  setTimeout(function(){
+    S("DONE");
+    L("=== S12VID DONE ===");
+    try{var x=new XMLHttpRequest();x.open("POST","/report",false);x.setRequestHeader("Content-Type","application/json");x.send('{"type":"s12vid"}');}catch(e){}
+  },3000);
+}
+}
+</script>
+</body>
+</html>

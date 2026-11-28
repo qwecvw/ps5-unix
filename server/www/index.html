@@ -2,8 +2,26 @@
 <html>
 <head><meta charset="utf-8"><title>PS5</title></head>
 <body style="background:#111;color:#0f0;font-family:monospace;padding:20px;font-size:16px">
-<h2>PS5 Stage 12</h2>
-<p><a href="/stage12-oob.html" style="color:#ff0;font-size:24px;font-weight:bold">*** OOB: createImageBitmap negative crop OOB READ ***</a></p>
+<h2>PS5 Stage 16</h2>
+<p><a href="/stage16-streams.html" style="color:#ff0;font-size:28px;font-weight:bold">*** STREAMS: BYOB/Compress/Response + RAB OOB ***</a></p>
+<hr style="border-color:#555">
+<h3 style="color:#666">Stage 15 (env probe, all dead)</h3>
+<p><a href="/stage15-auto.html" style="color:#666;font-size:14px">AUTO: 25 tests (env info, no leaks)</a></p>
+<hr style="border-color:#555">
+<h3 style="color:#666">Stage 14 (all dead)</h3>
+<p><a href="/stage14-species.html" style="color:#666;font-size:14px">SP: Species/constructor/GPU (all dead)</a></p>
+<p><a href="/stage14-encode.html" style="color:#666;font-size:14px">ENC: TextEncoder/Blob/crypto (all dead)</a></p>
+<p><a href="/stage14-dv.html" style="color:#666;font-size:14px">DV: DataView/slice/subarray (zeroed, TOCTOU len only)</a></p>
+<hr style="border-color:#555">
+<h3 style="color:#666">Stage 13 (iteration bugs, not exploitable)</h3>
+<p><a href="/stage13-callback.html" style="color:#666;font-size:14px">CALLBACK: filter/reduce iterate past RAB (canonical NaN)</a></p>
+<p><a href="/stage13-toctou.html" style="color:#f00;font-size:18px">TOCTOU: structuredClone RAB (confirmed, not exploitable)</a></p>
+<p><a href="/stage13-freeleak.html" style="color:#666;font-size:14px">LEAK: structuredClone TOCTOU confirmed (LB2)</a></p>
+<hr style="border-color:#555">
+<h3 style="color:#666">Dead ends (Stage 12)</h3>
+<p><a href="/stage12-stale.html" style="color:#666;font-size:14px">STALE: canvas/AB/ImageData stale (all zeroed)</a></p>
+<p><a href="/stage12-video.html" style="color:#666;font-size:14px">VID: MediaSource fMP4 (decoder rejects junk)</a></p>
+<p><a href="/stage12-oob.html" style="color:#666;font-size:14px">OOB: createImageBitmap crop (clamped)</a></p>
 <hr style="border-color:#ff0">
 <h3>Stage 11</h3>
 <p><a href="/stage11-fontface2.html" style="color:#f00;font-size:22px">FF2: CSSFontFace iterateClients UAF</a></p>
