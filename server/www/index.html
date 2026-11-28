@@ -2,9 +2,20 @@
 <html>
 <head><meta charset="utf-8"><title>PS5</title></head>
 <body style="background:#111;color:#0f0;font-family:monospace;padding:20px;font-size:16px">
-<h2>PS5 Stage 23 — Editing UAF + CVE TOCTOU</h2>
-<p><a href="/stage24b-xtype-relay.html" style="color:#f00;font-size:28px;font-weight:bold">*** S24B: Cross-Type Relay — same-type first, replace with AB ***</a></p>
-<p><a href="/stage24-xtype-ab.html" style="color:#666;font-size:14px">S24: Direct AB spray (crashed — wrong size class)</a></p>
+<h2>PS5 Stage 27 — CSSFontFace UAF Info Leak</h2>
+<p><a href="/stage27-fontface-uaf.html" style="color:#f00;font-size:28px;font-weight:bold">*** S27: FontFace.prototype.then UAF + AB(192) spray ***</a></p>
+<hr style="border-color:#ff0">
+<h3 style="color:#666">Stage 25B (dCtx keeps C++ alive — cross-type impossible)</h3>
+<p><a href="/stage25b-real-free.html" style="color:#666;font-size:14px">S25B: WeakRef/FR proves GC never frees spray canvas</a></p>
+<hr style="border-color:#ff0">
+<h3 style="color:#666">Stage 26 (TransformStream CVE-2026-43705 — PATCHED)</h3>
+<p><a href="/stage26-transformstream.html" style="color:#666;font-size:14px">S26: TransformStream TC — TypeError on fake objects (patched)</a></p>
+<h3 style="color:#666">Stage 25 (AB(768) — canvas.width=0 was state reset, not free)</h3>
+<p><a href="/stage25-dom-xtype.html" style="color:#666;font-size:14px">S25: AB(768) spray — all defaults (C++ object was reset, not freed)</a></p>
+<hr style="border-color:#ff0">
+<h3 style="color:#666">Stage 24 (cross-type AB — bmalloc isolation, dead)</h3>
+<p><a href="/stage24b-xtype-relay.html" style="color:#666;font-size:14px">S24B: GC relay confirmed, AB size class mismatch</a></p>
+<p><a href="/stage24-xtype-ab.html" style="color:#666;font-size:14px">S24: Direct AB spray (crashed)</a></p>
 <p><a href="/stage23c-crash-isolate.html" style="color:#0f0;font-size:18px">S23C: Crash isolation (spray miss = crash, all ops OK)</a></p>
 <p><a href="/stage23b-uint32-oob.html" style="color:#ff0;font-size:22px">S23B: Uint32 OOB + CVE-2023-38600 (patched)</a></p>
 <p><a href="/stage23-editing.html" style="color:#ff0;font-size:22px">S23: execCommand + MutationObserver re-entrancy</a></p>
